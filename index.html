@@ -1545,7 +1545,9 @@
       AI_CUSTOM_TOOLS: 'aura_ai_custom_tools',
       AI_TOOL_META: 'aura_ai_tool_meta',
       AI_PROMPTS: 'aura_ai_prompts',
-      AI_STACKS: 'aura_ai_stacks'
+      AI_STACKS: 'aura_ai_stacks',
+      AI_PROVIDER: 'aura_ai_provider',
+      GROQ_API_KEY: 'aura_groq_api_key'
     };
 
     var CRM_STATUSES = ['New Lead', 'Contacted', 'Follow-Up Due', 'Proposal Sent', 'Won / Closed'];
@@ -2547,6 +2549,12 @@
         aiPricingFilter: 'all',
         aiResultsQuery: '',
         aiFavorites: aiFavorites,
+        aiProvider: (function () {
+          var p = safeGetStorage(STORAGE_KEYS.AI_PROVIDER, 'auto');
+          return ['auto', 'groq', 'gemini'].indexOf(p) !== -1 ? p : 'auto';
+        })(),
+        groqApiKey: safeGetStorage(STORAGE_KEYS.GROQ_API_KEY, ''),
+        groqShowKey: false,
         aiApiKey: safeGetStorage('aura_gemini_api_key', ''),
         aiApiKeyModalOpen: false,
         aiApiErrorBanner: null,
@@ -4396,17 +4404,31 @@
       });
     }
 
-    function parseGeminiJson(data) {
-      var text = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text;
-      if (!text) return [];
-      var cleaned = text.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
-      var parsed;
-      try { parsed = JSON.parse(cleaned); } catch (e) { return []; }
+    function parseAiToolsJsonText(rawText, idPrefix) {
+      if (!rawText) return [];
+      var cleaned = String(rawText)
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/```\s*$/g, '')
+        .trim();
+      var parsed = null;
+      try {
+        parsed = JSON.parse(cleaned);
+      } catch (e) {
+        var firstArr = cleaned.indexOf('[');
+        var lastArr = cleaned.lastIndexOf(']');
+        if (firstArr !== -1 && lastArr > firstArr) {
+          try { parsed = JSON.parse(cleaned.slice(firstArr, lastArr + 1)); } catch (e2) {}
+        }
+      }
+      if (!parsed) return [];
       var items = Array.isArray(parsed) ? parsed : (parsed.apps || parsed.tools || parsed.results || parsed.recommendations || []);
       if (!Array.isArray(items) || items.length === 0) return [];
+      var prefix = idPrefix || 'ai-live';
       return items.map(function (item, idx) {
         return {
-          id: 'gemini-' + Date.now() + '-' + idx,
+          id: prefix + '-' + Date.now() + '-' + idx,
           name: item.name || 'AI Tool',
           url: item.url && item.url.indexOf('http') === 0 ? item.url : ('https://' + (item.url || 'google.com')),
           category: item.category || 'AI Software',
@@ -4420,6 +4442,67 @@
           bestFor: item.bestFor || 'Creators & professionals'
         };
       });
+    }
+
+    function parseGeminiJson(data) {
+      var text = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text;
+      return parseAiToolsJsonText(text, 'gemini');
+    }
+
+    function parseGroqJson(data) {
+      var text = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+      return parseAiToolsJsonText(text, 'groq');
+    }
+
+    var GROQ_PRIMARY_MODEL = 'qwen/qwen3.8-27b';
+    var GROQ_FALLBACK_MODEL = 'openai/gpt-oss-20b';
+
+    async function extractGroqError(res) {
+      var errText = '';
+      try { errText = await res.text(); } catch (e) {}
+      var message = errText || ('HTTP ' + res.status);
+      try {
+        var parsed = JSON.parse(errText);
+        if (parsed && parsed.error && parsed.error.message) {
+          message = parsed.error.message;
+        }
+      } catch (e) {}
+      return 'Groq API error (' + res.status + '): ' + message;
+    }
+
+    async function callGroqWithFallback(apiKey, promptText) {
+      var cleanKey = (apiKey || '').trim();
+      var modelsToTry = [GROQ_PRIMARY_MODEL, GROQ_FALLBACK_MODEL];
+      var lastErrorMsg = '';
+
+      for (var i = 0; i < modelsToTry.length; i++) {
+        var modelId = modelsToTry[i];
+        var res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + cleanKey
+          },
+          body: JSON.stringify({
+            model: modelId,
+            temperature: 0.3,
+            max_tokens: 4096,
+            messages: [
+              { role: 'system', content: 'You are an AI Software Architect. Return strictly a valid JSON array of tool objects with zero extra commentary.' },
+              { role: 'user', content: promptText }
+            ]
+          })
+        });
+        if (res.ok) {
+          var data = await res.json();
+          return { data: data, modelUsed: modelId };
+        }
+        lastErrorMsg = await extractGroqError(res);
+        if (res.status === 401 || res.status === 403) {
+          throw new Error(lastErrorMsg);
+        }
+      }
+      throw new Error(lastErrorMsg || 'Groq API request failed across configured models.');
     }
 
     var GEMINI_PRIMARY_MODEL = 'gemini-3.8-flash';
@@ -4520,36 +4603,79 @@
     async function runAiDiscoverySearch(overrideCat, overrideNeed) {
       var cat = overrideCat !== undefined ? overrideCat : (state.aiIsCustomCategory ? (state.aiCustomCategory.trim() || 'Custom') : state.aiCategory);
       var need = overrideNeed !== undefined ? overrideNeed : state.aiSpecificNeed;
+      var providerMode = state.aiProvider || 'auto';
+      var groqKey = (state.groqApiKey || '').trim();
+      var geminiKey = (state.aiApiKey || '').trim();
 
       state.aiApiErrorBanner = null;
-      if (state.aiApiKey && state.aiApiKey.trim()) {
+      var providersToTry = [];
+      if (providerMode === 'groq') {
+        if (groqKey) providersToTry.push('groq');
+      } else if (providerMode === 'gemini') {
+        if (geminiKey) providersToTry.push('gemini');
+      } else {
+        if (groqKey) providersToTry.push('groq');
+        if (geminiKey) providersToTry.push('gemini');
+      }
+
+      if (providersToTry.length > 0) {
         state.aiLoading = true;
         renderAppContent();
+        var prompt = 'You are an AI Software Architect. Recommend 8-12 real, active AI applications matching Category: ' + cat + ' and Requirement: ' + (need || 'Top essential tools') + '. Return strictly a JSON array of objects with keys: name, url, category, tagline, overview, keyFeatures (array of 3-4 strings), pricingTier ("Free"|"Freemium"|"Paid"|"Open Source"), pricingDetails, whyItFits, badge, bestFor.';
+        var attemptErrors = [];
+
         try {
-          var prompt = 'You are an AI Software Architect. Recommend 8-12 real, active AI applications matching Category: ' + cat + ' and Requirement: ' + (need || 'Top essential tools') + '. Return strictly a JSON array of objects with keys: name, url, category, tagline, overview, keyFeatures (array of 3-4 strings), pricingTier ("Free"|"Freemium"|"Paid"|"Open Source"), pricingDetails, whyItFits, badge, bestFor.';
-          var requestBody = {
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.3, maxOutputTokens: 8192, responseMimeType: 'application/json' }
-          };
-          var result = await callGeminiWithFallback(state.aiApiKey.trim(), requestBody);
-          var parsed = parseGeminiJson(result.data);
-          if (parsed.length > 0) {
-            state.aiApps = parsed;
-            state.aiSearchMeta = { category: cat, need: need || 'Curated Top Tools', source: 'Gemini Live Analysis (' + result.modelUsed + ')', isLiveGemini: true };
-            state.aiPricingFilter = 'all';
-            state.aiResultsQuery = '';
-            state.aiLoading = false;
-            showToast('✨ Live Gemini (' + result.modelUsed + ') generated ' + parsed.length + ' tailored recommendations!');
-            if (state.activeTab === 'ai-discovery') renderAppContent();
-            return;
+          for (var pIdx = 0; pIdx < providersToTry.length; pIdx++) {
+            var activeProv = providersToTry[pIdx];
+            try {
+              if (activeProv === 'groq') {
+                var gRes = await callGroqWithFallback(groqKey, prompt);
+                var gParsed = parseGroqJson(gRes.data);
+                if (gParsed.length > 0) {
+                  state.aiApps = gParsed;
+                  state.aiSearchMeta = { category: cat, need: need || 'Curated Top Tools', source: 'Groq Live (' + gRes.modelUsed + ')', isLiveGemini: true };
+                  state.aiPricingFilter = 'all';
+                  state.aiResultsQuery = '';
+                  state.aiLoading = false;
+                  showToast('⚡ Live Groq (' + gRes.modelUsed + ') generated ' + gParsed.length + ' recommendations!');
+                  if (state.activeTab === 'ai-discovery') renderAppContent();
+                  return;
+                }
+                throw new Error('Groq returned an empty or unparseable JSON tool list.');
+              } else {
+                var requestBody = {
+                  contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                  generationConfig: { temperature: 0.3, maxOutputTokens: 8192, responseMimeType: 'application/json' }
+                };
+                var gemRes = await callGeminiWithFallback(geminiKey, requestBody);
+                var gemParsed = parseGeminiJson(gemRes.data);
+                if (gemParsed.length > 0) {
+                  state.aiApps = gemParsed;
+                  state.aiSearchMeta = { category: cat, need: need || 'Curated Top Tools', source: 'Gemini Live (' + gemRes.modelUsed + ')', isLiveGemini: true };
+                  state.aiPricingFilter = 'all';
+                  state.aiResultsQuery = '';
+                  state.aiLoading = false;
+                  if (attemptErrors.length > 0) {
+                    state.aiApiErrorBanner = attemptErrors.join(' | ') + ' — Switched automatically to Gemini (' + gemRes.modelUsed + ').';
+                  }
+                  showToast('✨ Live Gemini (' + gemRes.modelUsed + ') generated ' + gemParsed.length + ' recommendations!');
+                  if (state.activeTab === 'ai-discovery') renderAppContent();
+                  return;
+                }
+                throw new Error('Gemini API returned an empty or unparseable tool list.');
+              }
+            } catch (provErr) {
+              attemptErrors.push((provErr && provErr.message) ? provErr.message : (activeProv + ' request failed'));
+            }
           }
-          throw new Error('Gemini API returned an empty or unparseable tool list.');
-        } catch (err) {
-          var exactMsg = (err && err.message) ? err.message : 'Request failed';
-          state.aiApiErrorBanner = exactMsg + ' — Displaying curated recommendations.';
+          state.aiApiErrorBanner = attemptErrors.join(' | ') + ' — Displaying curated recommendations.';
         } finally {
           state.aiLoading = false;
         }
+      } else if (providerMode === 'groq' && !groqKey) {
+        state.aiApiErrorBanner = 'Groq provider is selected, but no Groq API Key is saved — Displaying curated recommendations.';
+      } else if (providerMode === 'gemini' && !geminiKey) {
+        state.aiApiErrorBanner = 'Gemini provider is selected, but no Gemini API Key is saved — Displaying curated recommendations.';
       }
 
       state.aiApps = scoreAndFilterCuratedApps(cat, need);
@@ -4557,7 +4683,7 @@
       state.aiPricingFilter = 'all';
       state.aiResultsQuery = '';
       if (state.activeTab === 'ai-discovery') renderAppContent();
-      showToast(state.aiApiKey ? 'Loaded curated catalog fallback.' : 'Viewing curated recommendations. Configure Gemini API key for live searches!');
+      showToast((groqKey || geminiKey) ? 'Loaded curated catalog fallback.' : 'Viewing curated recommendations. Configure Groq or Gemini API key for live searches!');
     }
 
     function getMergedAiDirectoryApps() {
@@ -4934,6 +5060,13 @@
         ? 'prompt templates'
         : (state.aiSubView === 'stacks' ? 'workflow stacks' : 'AI tools');
 
+      var hasGroq = Boolean(state.groqApiKey && state.groqApiKey.trim());
+      var hasGem = Boolean(state.aiApiKey && state.aiApiKey.trim());
+      var hasAnyKey = hasGroq || hasGem;
+      var providerStatusLabel = hasGroq && hasGem
+        ? 'Groq + Gemini Ready'
+        : (hasGroq ? 'Groq Qwen 3.8 Ready' : (hasGem ? 'Gemini Connected' : 'Curated + Custom Directory'));
+
       container.innerHTML =
         '<div class="hub-section animate-fade">' +
           '<div class="white-card" style="display:flex;flex-direction:column;gap:16px;">' +
@@ -4943,33 +5076,39 @@
                 '<div>' +
                   '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
                     '<h2 class="card-title" style="color:#451A03;">AI Tool Directory, Prompt Vault &amp; Workflow Stacks</h2>' +
-                    (state.aiApiKey
-                      ? '<span style="display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:9999px;font-size:10px;font-weight:700;background:#D1FAE5;color:#065F46;border:1px solid #6EE7B7;">Gemini Connected</span>'
-                      : '<span style="display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:9999px;font-size:10px;font-weight:700;background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;">Curated + Custom Directory</span>') +
+                    '<span style="display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:9999px;font-size:10px;font-weight:700;' + (hasAnyKey ? 'background:#D1FAE5;color:#065F46;border:1px solid #6EE7B7;' : 'background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;') + '">' + escapeHtml(providerStatusLabel) + '</span>' +
                   '</div>' +
-                  '<p class="card-sub" style="color:#78350F;">Filter by use-case tags, save personal tool ratings, store reusable prompts &amp; build multi-tool stacks</p>' +
+                  '<p class="card-sub" style="color:#78350F;">Filter by use-case tags, run ultra-fast Groq (Qwen 3.8 27B) or Gemini queries, store prompts &amp; build stacks</p>' +
                 '</div>' +
               '</div>' +
               '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
                 '<button type="button" data-action="open-ai-tool-modal" class="btn btn-amber">' + icon('plus', 14) + '<span>Add Custom Tool</span></button>' +
                 '<button type="button" data-action="open-ai-prompt-modal" class="btn btn-soft">' + icon('fileText', 14) + '<span>Save Prompt</span></button>' +
                 '<button type="button" data-action="open-ai-stack-modal" class="btn btn-soft">' + icon('listPlus', 14) + '<span>New Stack</span></button>' +
-                '<button type="button" data-action="open-ai-key-modal" class="btn ' + (state.aiApiKey ? 'btn-soft' : 'btn-white') + '" style="' + (state.aiApiKey ? 'background:#ECFDF5;color:#065F46;border-color:#6EE7B7;' : '') + '">' +
-                  icon('key', 14) + '<span>' + (state.aiApiKey ? 'Gemini Key Active' : 'Gemini API Key') + '</span>' +
+                '<button type="button" data-action="open-ai-key-modal" class="btn ' + (hasAnyKey ? 'btn-soft' : 'btn-white') + '" style="' + (hasAnyKey ? 'background:#ECFDF5;color:#065F46;border-color:#6EE7B7;' : '') + '">' +
+                  icon('key', 14) + '<span>' + (hasAnyKey ? 'API Keys &amp; Provider' : 'Configure Groq / Gemini Keys') + '</span>' +
                 '</button>' +
               '</div>' +
             '</div>' +
 
             (state.aiSubView === 'directory'
               ? '<form id="ai-search-form" style="display:flex;flex-direction:column;gap:12px;">' +
-                  '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;">' +
+                  '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;">' +
                     '<div style="display:flex;flex-direction:column;gap:4px;">' +
-                      '<label style="font-size:12px;font-weight:700;text-transform:uppercase;color:#475569;display:inline-flex;align-items:center;gap:6px;">' + icon('tag', 14, 'color:#D97706;') + ' Gemini Discovery Category</label>' +
+                      '<label for="ai-inline-provider-select" style="font-size:12px;font-weight:700;text-transform:uppercase;color:#475569;display:inline-flex;align-items:center;gap:6px;">' + icon('sparkles', 14, 'color:#D97706;') + ' AI Provider</label>' +
+                      '<select id="ai-inline-provider-select" class="select" style="background:#FFFDF7;font-size:12px;">' +
+                        '<option value="auto" ' + (state.aiProvider === 'auto' ? 'selected' : '') + '>Auto: Groq first, Gemini fallback</option>' +
+                        '<option value="groq" ' + (state.aiProvider === 'groq' ? 'selected' : '') + '>Groq - Qwen 3.8 27B (Fast)</option>' +
+                        '<option value="gemini" ' + (state.aiProvider === 'gemini' ? 'selected' : '') + '>Gemini</option>' +
+                      '</select>' +
+                    '</div>' +
+                    '<div style="display:flex;flex-direction:column;gap:4px;">' +
+                      '<label style="font-size:12px;font-weight:700;text-transform:uppercase;color:#475569;display:inline-flex;align-items:center;gap:6px;">' + icon('tag', 14, 'color:#D97706;') + ' Discovery Category</label>' +
                       '<select id="ai-cat-select" class="select" style="background:#FFFDF7;font-size:12px;">' + catOpts + '</select>' +
                       (state.aiIsCustomCategory ? '<input id="ai-custom-cat-input" type="text" value="' + escapeHtml(state.aiCustomCategory) + '" placeholder="e.g. 3D Generative Mesh, Law & Legal" class="input" style="margin-top:6px;font-size:12px;background:#FFFDF7;" />' : '') +
                     '</div>' +
                     '<div style="display:flex;flex-direction:column;gap:4px;">' +
-                      '<label style="font-size:12px;font-weight:700;text-transform:uppercase;color:#475569;display:inline-flex;align-items:center;gap:6px;">' + icon('target', 14, 'color:#D97706;') + ' Live Gemini Use-Case Query</label>' +
+                      '<label style="font-size:12px;font-weight:700;text-transform:uppercase;color:#475569;display:inline-flex;align-items:center;gap:6px;">' + icon('target', 14, 'color:#D97706;') + ' Live Use-Case Query</label>' +
                       '<div style="display:flex;align-items:center;gap:8px;">' +
                         '<input id="ai-need-input" type="text" value="' + escapeHtml(state.aiSpecificNeed) + '" placeholder="e.g. Generate vector SVG logos or Build React web apps..." class="input" style="background:#FFFDF7;font-size:12px;flex:1;" />' +
                         '<button type="submit" ' + (state.aiLoading ? 'disabled' : '') + ' class="btn btn-amber" style="white-space:nowrap;padding:9px 16px;">' +
@@ -4985,18 +5124,19 @@
               : '') +
           '</div>' +
 
-          (state.aiSubView === 'directory' && !state.aiApiKey
+          (state.aiSubView === 'directory' && !hasAnyKey
             ? '<div style="border-radius:16px;background:linear-gradient(to right,#FFFBEB,rgba(254,252,232,0.7));border:1px solid #FCD34D;padding:14px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">' +
                 '<div style="display:flex;align-items:flex-start;gap:12px;max-width:680px;">' +
                   '<div class="stat-icon" style="background:rgba(253,230,138,0.7);color:#78350F;">' + icon('info', 16) + '</div>' +
                   '<div>' +
-                    '<div style="font-size:13px;font-weight:700;color:#451A03;">Curated Directory Mode <span style="font-size:10px;padding:2px 8px;border-radius:9999px;background:rgba(253,230,138,0.7);border:1px solid #FCD34D;margin-left:6px;">No Gemini API Key</span></div>' +
-                    '<p style="margin:3px 0 0;font-size:12px;color:rgba(120,53,15,0.85);">Browse curated &amp; custom tools offline, or add your <strong>Gemini API Key</strong> for live real-time AI tool recommendations.</p>' +
+                    '<div style="font-size:13px;font-weight:700;color:#451A03;">Curated Directory Mode <span style="font-size:10px;padding:2px 8px;border-radius:9999px;background:rgba(253,230,138,0.7);border:1px solid #FCD34D;margin-left:6px;">No Live API Key</span></div>' +
+                    '<p style="margin:3px 0 0;font-size:12px;color:rgba(120,53,15,0.85);">Browse curated &amp; custom tools offline, or add a <strong>Groq (Qwen 3.8 27B)</strong> or <strong>Gemini</strong> API key for live AI recommendations.</p>' +
                   '</div>' +
                 '</div>' +
                 '<div style="display:flex;align-items:center;gap:8px;">' +
-                  '<a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" class="btn btn-white">Get Free Key ' + icon('externalLink', 12) + '</a>' +
-                  '<button type="button" data-action="open-ai-key-modal" class="btn btn-amber">' + icon('key', 14) + '<span>Configure Gemini Key</span></button>' +
+                  '<a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer" class="btn btn-white">Groq Key ' + icon('externalLink', 12) + '</a>' +
+                  '<a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" class="btn btn-white">Gemini Key ' + icon('externalLink', 12) + '</a>' +
+                  '<button type="button" data-action="open-ai-key-modal" class="btn btn-amber">' + icon('key', 14) + '<span>Configure API Keys</span></button>' +
                 '</div>' +
               '</div>'
             : '') +
@@ -5333,36 +5473,61 @@
           '</div>' +
         '</div>' +
 
-        /* 5. Gemini API Key Modal */
+        /* 5. AI Provider & API Key Settings Modal (Groq Qwen 3.8 27B + Gemini) */
         '<div id="modal-ai-key" class="modal-backdrop hidden" style="display:none;" aria-hidden="true" role="dialog" aria-modal="true">' +
-          '<div class="modal-panel animate-zoom" style="max-width:28rem;">' +
+          '<div class="modal-panel animate-zoom" style="max-width:32rem;">' +
             '<div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:12px;border-bottom:1px solid #FEF3C7;">' +
               '<div style="display:flex;align-items:center;gap:8px;">' +
                 '<div class="stat-icon" style="background:#FEF3C7;color:#92400E;">' + icon('key', 18) + '</div>' +
-                '<div><h3 style="margin:0;font-size:14px;font-weight:700;">Configure Gemini API Key</h3><p style="margin:0;font-size:12px;color:#64748B;">Enable real-time AI tool discovery &amp; synthesis</p></div>' +
+                '<div><h3 style="margin:0;font-size:15px;font-weight:800;color:#451A03;">AI Provider &amp; API Key Settings</h3><p style="margin:0;font-size:12px;color:#78350F;">Run ultra-fast Groq (Qwen 3.8 27B), Gemini, or Auto fallback</p></div>' +
               '</div>' +
               '<button type="button" data-action="close-modal" data-modal="modal-ai-key" class="icon-btn" aria-label="Close modal">' + icon('x', 16) + '</button>' +
             '</div>' +
             '<form id="ai-key-form" style="margin-top:14px;display:flex;flex-direction:column;gap:14px;">' +
               '<div>' +
+                '<label for="ai-provider-select" style="display:block;font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;margin-bottom:4px;">Active AI Query Provider</label>' +
+                '<select id="ai-provider-select" class="select" style="font-size:12px;font-weight:600;">' +
+                  '<option value="auto">Auto: Groq first, Gemini fallback</option>' +
+                  '<option value="groq">Groq - Qwen 3.8 27B (Fast)</option>' +
+                  '<option value="gemini">Gemini</option>' +
+                '</select>' +
+              '</div>' +
+              '<div style="padding:10px 12px;border-radius:12px;background:#FFFDF7;border:1px solid #FDE68A;">' +
                 '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">' +
-                  '<label style="font-size:11px;font-weight:700;text-transform:uppercase;color:#475569;">Google Gemini API Key</label>' +
+                  '<label for="groq-key-input" style="font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;">Groq API Key (Qwen 3.8 27B / GPT-OSS 20B)</label>' +
+                  '<button id="groq-key-vis-btn" type="button" data-action="toggle-groq-key-vis" style="background:none;border:none;font-size:11px;color:#B45309;font-weight:600;display:inline-flex;align-items:center;gap:4px;">' +
+                    icon('eye', 14) + '<span>Show</span>' +
+                  '</button>' +
+                '</div>' +
+                '<input id="groq-key-input" type="password" value="" placeholder="gsk_..." class="input font-mono" style="font-size:12px;" />' +
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;">' +
+                  '<span style="font-size:11px;color:#94A3B8;">Saved locally in localStorage</span>' +
+                  '<button id="groq-key-test-btn" type="button" data-action="test-groq-key" class="btn btn-soft" style="padding:5px 10px;font-size:11px;">' +
+                    icon('shieldCheck', 13, 'color:#D97706;') + '<span>Test Groq Key</span>' +
+                  '</button>' +
+                '</div>' +
+              '</div>' +
+              '<div style="padding:10px 12px;border-radius:12px;background:#FFFDF7;border:1px solid #FDE68A;">' +
+                '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">' +
+                  '<label for="ai-key-input" style="font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;">Google Gemini API Key</label>' +
                   '<button id="ai-key-vis-btn" type="button" data-action="toggle-ai-key-vis" style="background:none;border:none;font-size:11px;color:#B45309;font-weight:600;display:inline-flex;align-items:center;gap:4px;">' +
                     icon('eye', 14) + '<span>Show</span>' +
                   '</button>' +
                 '</div>' +
                 '<input id="ai-key-input" type="password" value="" placeholder="AIzaSy..." class="input font-mono" style="font-size:12px;" />' +
-                '<p style="margin:6px 0 0;font-size:11px;color:#94A3B8;">Stored strictly in your browser\'s localStorage.</p>' +
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;">' +
+                  '<span style="font-size:11px;color:#94A3B8;">Saved locally in localStorage</span>' +
+                  '<button id="ai-key-test-btn" type="button" data-action="test-ai-key" class="btn btn-soft" style="padding:5px 10px;font-size:11px;">' +
+                    icon('shieldCheck', 13, 'color:#D97706;') + '<span>Test Gemini Key</span>' +
+                  '</button>' +
+                '</div>' +
               '</div>' +
-              '<button id="ai-key-test-btn" type="button" data-action="test-ai-key" class="btn" style="background:#F1F5F9;color:#1E293B;border-color:#E2E8F0;">' +
-                icon('shieldCheck', 14, 'color:#D97706;') + '<span>Test API Key Connection</span>' +
-              '</button>' +
               '<div id="ai-key-test-status" class="hidden" style="padding:10px;border-radius:10px;font-size:12px;"></div>' +
               '<div style="display:flex;align-items:center;justify-content:space-between;padding-top:6px;">' +
-                '<button id="ai-key-remove-btn" type="button" data-action="remove-ai-key" class="hidden" style="background:none;border:none;font-size:12px;color:#E11D48;font-weight:600;">Remove Key</button>' +
+                '<button id="ai-key-remove-btn" type="button" data-action="remove-ai-key" class="hidden" style="background:none;border:none;font-size:12px;color:#E11D48;font-weight:600;">Clear Keys</button>' +
                 '<div style="display:flex;gap:8px;margin-left:auto;">' +
                   '<button type="button" data-action="close-modal" data-modal="modal-ai-key" class="btn" style="background:#F1F5F9;color:#334155;">Cancel</button>' +
-                  '<button type="submit" class="btn btn-amber">Save Key</button>' +
+                  '<button type="submit" class="btn btn-amber">Save Settings</button>' +
                 '</div>' +
               '</div>' +
             '</form>' +
@@ -5828,16 +5993,27 @@
       var btn = document.getElementById('ai-key-vis-btn');
       if (inp) inp.type = state.aiShowKey ? 'text' : 'password';
       if (btn) btn.innerHTML = icon(state.aiShowKey ? 'eyeOff' : 'eye', 14) + '<span>' + (state.aiShowKey ? 'Hide' : 'Show') + '</span>';
+
+      var gInp = document.getElementById('groq-key-input');
+      var gBtn = document.getElementById('groq-key-vis-btn');
+      if (gInp) gInp.type = state.groqShowKey ? 'text' : 'password';
+      if (gBtn) gBtn.innerHTML = icon(state.groqShowKey ? 'eyeOff' : 'eye', 14) + '<span>' + (state.groqShowKey ? 'Hide' : 'Show') + '</span>';
     }
 
     function syncAiKeyTestUI() {
       var kt = state.aiKeyTest || { state: 'idle', message: '' };
       var btn = document.getElementById('ai-key-test-btn');
+      var gBtn = document.getElementById('groq-key-test-btn');
       var st = document.getElementById('ai-key-test-status');
       if (btn) {
-        btn.innerHTML = kt.state === 'testing'
-          ? icon('refreshCw', 14, 'color:#D97706;', 'animate-spin') + '<span>Verifying with Google Gemini...</span>'
-          : icon('shieldCheck', 14, 'color:#D97706;') + '<span>Test API Key Connection</span>';
+        btn.innerHTML = (kt.state === 'testing' && kt.provider === 'gemini')
+          ? icon('refreshCw', 13, 'color:#D97706;', 'animate-spin') + '<span>Verifying Gemini...</span>'
+          : icon('shieldCheck', 13, 'color:#D97706;') + '<span>Test Gemini Key</span>';
+      }
+      if (gBtn) {
+        gBtn.innerHTML = (kt.state === 'testing' && kt.provider === 'groq')
+          ? icon('refreshCw', 13, 'color:#D97706;', 'animate-spin') + '<span>Verifying Groq...</span>'
+          : icon('shieldCheck', 13, 'color:#D97706;') + '<span>Test Groq Key</span>';
       }
       if (st) {
         if (kt.state === 'success') {
@@ -5862,15 +6038,21 @@
     function openAiKeyModal() {
       try {
         state.aiShowKey = false;
-        state.aiKeyTest = { state: 'idle', message: '' };
+        state.groqShowKey = false;
+        state.aiKeyTest = { state: 'idle', message: '', provider: '' };
+        var provSel = document.getElementById('ai-provider-select');
+        var gInp = document.getElementById('groq-key-input');
         var inp = document.getElementById('ai-key-input');
         var rmBtn = document.getElementById('ai-key-remove-btn');
+        if (provSel) provSel.value = state.aiProvider || 'auto';
+        if (gInp) gInp.value = state.groqApiKey || '';
         if (inp) inp.value = state.aiApiKey || '';
-        if (rmBtn) rmBtn.classList.toggle('hidden', !state.aiApiKey);
+        if (rmBtn) rmBtn.classList.toggle('hidden', !state.aiApiKey && !state.groqApiKey);
         syncAiKeyVisUI();
         syncAiKeyTestUI();
         openModal('modal-ai-key');
-        if (inp) inp.focus();
+        if (gInp && !state.groqApiKey) gInp.focus();
+        else if (inp) inp.focus();
       } catch (err) {
         closeModal('modal-ai-key');
       }
@@ -7034,32 +7216,54 @@
       } else if (action === 'toggle-ai-key-vis') {
         state.aiShowKey = !state.aiShowKey;
         syncAiKeyVisUI();
+      } else if (action === 'toggle-groq-key-vis') {
+        state.groqShowKey = !state.groqShowKey;
+        syncAiKeyVisUI();
       } else if (action === 'remove-ai-key') {
         try {
           state.aiApiKey = '';
+          state.groqApiKey = '';
           safeRemoveStorage('aura_gemini_api_key');
+          safeRemoveStorage(STORAGE_KEYS.GROQ_API_KEY);
           renderAppContent();
-          showToast('Gemini API Key removed. Using curated catalog.');
+          showToast('API keys cleared. Using curated catalog.');
         } finally {
           closeModal('modal-ai-key');
         }
+      } else if (action === 'test-groq-key') {
+        var gKeyInp = document.getElementById('groq-key-input');
+        var testGroqKey = gKeyInp ? (gKeyInp.value || '').trim() : '';
+        if (!testGroqKey) {
+          state.aiKeyTest = { state: 'error', provider: 'groq', message: 'Please enter a Groq API key first.' };
+          syncAiKeyTestUI();
+          return;
+        }
+        state.aiKeyTest = { state: 'testing', provider: 'groq', message: 'Connecting to Groq API...' };
+        syncAiKeyTestUI();
+        callGroqWithFallback(testGroqKey, 'Reply with JSON array: [{"name":"Test","url":"https://groq.com"}]').then(function (result) {
+          state.aiKeyTest = { state: 'success', provider: 'groq', message: 'Groq connection successful! (Model: ' + result.modelUsed + ').' };
+          syncAiKeyTestUI();
+        }).catch(function (err) {
+          state.aiKeyTest = { state: 'error', provider: 'groq', message: (err && err.message) || 'Groq network connection failed.' };
+          syncAiKeyTestUI();
+        });
       } else if (action === 'test-ai-key') {
         var keyInp = document.getElementById('ai-key-input');
         var testKey = keyInp ? (keyInp.value || '').trim() : '';
         if (!testKey) {
-          state.aiKeyTest = { state: 'error', message: 'Please enter an API key first.' };
+          state.aiKeyTest = { state: 'error', provider: 'gemini', message: 'Please enter a Gemini API key first.' };
           syncAiKeyTestUI();
           return;
         }
-        state.aiKeyTest = { state: 'testing', message: 'Connecting to Google Gemini API...' };
+        state.aiKeyTest = { state: 'testing', provider: 'gemini', message: 'Connecting to Google Gemini API...' };
         syncAiKeyTestUI();
         callGeminiWithFallback(testKey, {
           contents: [{ role: 'user', parts: [{ text: 'Respond with OK' }] }]
         }).then(function (result) {
-          state.aiKeyTest = { state: 'success', message: 'Connection successful! Gemini API key is valid (Model: ' + result.modelUsed + ').' };
+          state.aiKeyTest = { state: 'success', provider: 'gemini', message: 'Connection successful! Gemini API key is valid (Model: ' + result.modelUsed + ').' };
           syncAiKeyTestUI();
         }).catch(function (err) {
-          state.aiKeyTest = { state: 'error', message: (err && err.message) || 'Network connection failed.' };
+          state.aiKeyTest = { state: 'error', provider: 'gemini', message: (err && err.message) || 'Network connection failed.' };
           syncAiKeyTestUI();
         });
       } else if (action === 'dismiss-ai-error') {
@@ -7555,16 +7759,27 @@
       } else if (form.id === 'ai-key-form') {
         e.preventDefault();
         try {
+          var provEl = document.getElementById('ai-provider-select');
+          var gEl = document.getElementById('groq-key-input');
           var kEl = document.getElementById('ai-key-input');
+          var cleanProv = (provEl && ['auto', 'groq', 'gemini'].indexOf(provEl.value) !== -1) ? provEl.value : 'auto';
+          var cleanG = gEl ? (gEl.value || '').trim() : '';
           var cleanK = kEl ? (kEl.value || '').trim() : '';
+
+          state.aiProvider = cleanProv;
+          state.groqApiKey = cleanG;
           state.aiApiKey = cleanK;
+          safeSetStorage(STORAGE_KEYS.AI_PROVIDER, cleanProv);
+          if (cleanG) safeSetStorage(STORAGE_KEYS.GROQ_API_KEY, cleanG);
+          else safeRemoveStorage(STORAGE_KEYS.GROQ_API_KEY);
           if (cleanK) safeSetStorage('aura_gemini_api_key', cleanK);
           else safeRemoveStorage('aura_gemini_api_key');
+
           state.aiApiErrorBanner = null;
           renderAppContent();
-          showToast(cleanK ? '✅ Gemini API Key saved! Live AI queries enabled.' : 'Gemini API Key removed. Using curated catalog.');
+          showToast((cleanG || cleanK) ? '✅ AI provider settings & keys saved!' : 'Keys cleared. Using curated catalog.');
         } catch (err) {
-          showToast('Could not save API key.');
+          showToast('Could not save API settings.');
         } finally {
           closeModal('modal-ai-key');
         }
@@ -7695,6 +7910,13 @@
           renderAppContent();
         } else {
           state.leadCategory = t.value;
+        }
+      } else if (t.id === 'ai-inline-provider-select') {
+        if (['auto', 'groq', 'gemini'].indexOf(t.value) !== -1) {
+          state.aiProvider = t.value;
+          safeSetStorage(STORAGE_KEYS.AI_PROVIDER, t.value);
+          var modalProv = document.getElementById('ai-provider-select');
+          if (modalProv) modalProv.value = t.value;
         }
       } else if (t.id === 'ai-cat-select') {
         state.aiCategory = t.value;
