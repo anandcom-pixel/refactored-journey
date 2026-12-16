@@ -1547,7 +1547,8 @@
       AI_PROMPTS: 'aura_ai_prompts',
       AI_STACKS: 'aura_ai_stacks',
       AI_PROVIDER: 'aura_ai_provider',
-      GROQ_API_KEY: 'aura_groq_api_key'
+      GROQ_API_KEY: 'aura_groq_api_key',
+      GOOGLE_PLACES_KEY: 'aura_google_places_api_key'
     };
 
     var CRM_STATUSES = ['New Lead', 'Contacted', 'Follow-Up Due', 'Proposal Sent', 'Won / Closed'];
@@ -2523,6 +2524,8 @@
         crmActiveScriptId: 'cold-intro',
         leadsSubTab: 'crm', // 'osm' | 'crm'
         crmSavedOsmIds: {},
+        googlePlacesApiKey: safeGetStorage(STORAGE_KEYS.GOOGLE_PLACES_KEY, ''),
+        showGooglePlacesConfig: false,
         leadCity: 'Thiruvananthapuram, Kerala',
         leadCategory: 'Restaurants',
         leadCustomCategory: '',
@@ -3890,20 +3893,153 @@
         ];
       }
 
-      // Custom keyword matching across name, cuisine, shop, amenity, tourism, and office
-      var kw = escapeOverpassRegex(industry);
-      if (!kw) kw = 'shop';
-      return [
-        'nwr["name"~"' + kw + '",i](' + bboxStr + ');',
-        'nwr["cuisine"~"' + kw + '",i](' + bboxStr + ');',
-        'nwr["shop"~"' + kw + '",i](' + bboxStr + ');',
-        'nwr["amenity"~"' + kw + '",i](' + bboxStr + ');'
-      ];
+      // Custom text fallback (never wildcard all-key ~"."~...)
+      return buildCustomOverpassClauses(industry, bboxStr);
     }
 
-    async function queryOverpassWithMirrors(overpassQl) {
+    function hasTechRepairIntent(rawQuery) {
+      var q = String(rawQuery || '').toLowerCase();
+      return q.indexOf('data recovery') !== -1 ||
+        q.indexOf('recovery') !== -1 ||
+        q.indexOf('computer') !== -1 ||
+        q.indexOf('laptop') !== -1 ||
+        q.indexOf('repair') !== -1 ||
+        /\bit\b/.test(q) ||
+        q.indexOf('electronics') !== -1 ||
+        q.indexOf('pc') !== -1;
+    }
+
+    function buildCustomOverpassClauses(customQuery, bboxStr) {
+      var kw = escapeOverpassRegex(customQuery);
+      var clauses = [];
+      if (kw) {
+        clauses.push('nwr["name"~"' + kw + '",i](' + bboxStr + ');');
+        clauses.push('nwr["description"~"' + kw + '",i](' + bboxStr + ');');
+      }
+      if (hasTechRepairIntent(customQuery)) {
+        clauses.push('nwr["shop"~"computer|electronics|repair"](' + bboxStr + ');');
+        clauses.push('nwr["craft"="electronics_repair"](' + bboxStr + ');');
+        clauses.push('nwr["office"="it"](' + bboxStr + ');');
+      }
+      if (clauses.length === 0) {
+        clauses.push('nwr["shop"]["shop"!~"^(mall|department_store|vacant|wholesale|yes|no|kiosk)$"](' + bboxStr + ');');
+      }
+      return clauses;
+    }
+
+    async function searchNominatimCustomFallback(keyword, locationQuery) {
+      var url = 'https://nominatim.openstreetmap.org/search?q=' +
+        encodeURIComponent(String(keyword || '').trim() + ' ' + String(locationQuery || '').trim()) +
+        '&format=jsonv2&addressdetails=1&extratags=1&limit=25';
+      var res = await fetchWithTimeout(url, {
+        headers: {
+          'Accept-Language': 'en',
+          'User-Agent': 'AuraProductivityHub/1.0 (+https://refactored-journey-topaz.vercel.app)'
+        }
+      }, 10000);
+      if (!res.ok) {
+        throw new Error('Nominatim custom search returned HTTP ' + res.status);
+      }
+      var data = await res.json();
+      if (!Array.isArray(data)) return [];
+      var cleanLocLower = String(locationQuery || '').toLowerCase().trim();
+      return data.map(function (p) {
+        var tags = p.extratags || {};
+        var name = (p.name || (p.display_name ? p.display_name.split(',')[0] : '') || '').trim();
+        if (!name || name.length < 2 || name.toLowerCase() === cleanLocLower) return null;
+        var lat = p.lat != null ? Number(p.lat) : null;
+        var lon = p.lon != null ? Number(p.lon) : null;
+        var phone = (tags.phone || tags['contact:phone'] || tags['contact:mobile'] || tags.mobile || '').trim();
+        var website = sanitizeWebsiteUrl(tags.website || tags['contact:website'] || tags.url || tags['contact:url'] || '');
+        var addr = p.address || {};
+        var addrParts = [
+          addr.house_number,
+          addr.road || addr.street,
+          addr.suburb || addr.neighbourhood || addr.quarter || addr.district,
+          addr.city || addr.town || addr.village || addr.state_district || locationQuery,
+          addr.postcode
+        ].filter(Boolean);
+        var address = addrParts.length > 0 ? addrParts.join(', ') : (p.display_name || locationQuery);
+        var tagLabel = (p.type || p.category || keyword).replace(/_/g, ' ');
+        return {
+          id: 'nom-' + (p.place_id || p.osm_id || Math.random().toString(36).slice(2, 9)),
+          osmType: p.osm_type || 'node',
+          osmId: p.osm_id || p.place_id || '',
+          name: name,
+          industry: keyword,
+          osmTag: tagLabel,
+          city: locationQuery,
+          address: address,
+          phone: phone || 'Not listed on OSM',
+          hasPhone: Boolean(phone),
+          website: website,
+          lat: !isNaN(lat) ? lat : null,
+          lon: !isNaN(lon) ? lon : null,
+          coordsText: (!isNaN(lat) && !isNaN(lon)) ? (lat.toFixed(5) + ', ' + lon.toFixed(5)) : '',
+          source: 'Nominatim Direct Search',
+          audit: runLiveAudit(website)
+        };
+      }).filter(Boolean);
+    }
+
+    async function searchGooglePlacesNew(keyword, locationQuery, apiKey) {
+      var cleanKey = String(apiKey || '').trim();
+      var res = await fetchWithTimeout('https://places.googleapis.com/v1/places:searchText', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': cleanKey,
+          'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.websiteUri,places.location,places.primaryTypeDisplayName'
+        },
+        body: JSON.stringify({
+          textQuery: String(keyword || '').trim() + ' in ' + String(locationQuery || '').trim(),
+          maxResultCount: 20
+        })
+      }, 15000);
+      var text = await res.text();
+      if (!res.ok) {
+        var msg = 'Google Places API error (HTTP ' + res.status + ')';
+        try {
+          var errObj = JSON.parse(text);
+          if (errObj && errObj.error && errObj.error.message) msg = 'Google Places API error (' + res.status + '): ' + errObj.error.message;
+        } catch (e) {}
+        throw new Error(msg);
+      }
+      var data = JSON.parse(text || '{}');
+      var places = Array.isArray(data.places) ? data.places : [];
+      return places.map(function (pl, idx) {
+        var name = (pl.displayName && pl.displayName.text) ? pl.displayName.text.trim() : '';
+        if (!name) return null;
+        var phone = (pl.internationalPhoneNumber || pl.nationalPhoneNumber || '').trim();
+        var website = sanitizeWebsiteUrl(pl.websiteUri || '');
+        var lat = (pl.location && typeof pl.location.latitude === 'number') ? pl.location.latitude : null;
+        var lon = (pl.location && typeof pl.location.longitude === 'number') ? pl.location.longitude : null;
+        var typeTxt = (pl.primaryTypeDisplayName && pl.primaryTypeDisplayName.text) ? pl.primaryTypeDisplayName.text : keyword;
+        return {
+          id: 'gplace-' + (pl.id || idx),
+          osmType: 'place',
+          osmId: pl.id || ('gp-' + idx),
+          name: name,
+          industry: keyword,
+          osmTag: typeTxt,
+          city: locationQuery,
+          address: pl.formattedAddress || locationQuery,
+          phone: phone || 'Not listed',
+          hasPhone: Boolean(phone),
+          website: website,
+          lat: lat,
+          lon: lon,
+          coordsText: (lat != null && lon != null) ? (lat.toFixed(5) + ', ' + lon.toFixed(5)) : '',
+          source: 'Google Places API (New)',
+          audit: runLiveAudit(website)
+        };
+      }).filter(Boolean);
+    }
+
+    async function queryOverpassWithMirrors(overpassQl, perMirrorTimeoutMs) {
       var mirrorErrors = [];
       var body = 'data=' + encodeURIComponent(overpassQl);
+      var reqTimeout = perMirrorTimeoutMs || 26000;
 
       for (var i = 0; i < OVERPASS_MIRRORS.length; i++) {
         var mirror = OVERPASS_MIRRORS[i];
@@ -3915,7 +4051,7 @@
               'Accept': 'application/json, */*'
             },
             body: body
-          }, 26000);
+          }, reqTimeout);
 
           if (!res.ok) {
             var hint = res.status === 429 ? 'Rate limited (HTTP 429)' : (res.status === 504 ? 'Gateway timeout (HTTP 504)' : ('HTTP ' + res.status));
@@ -4021,6 +4157,9 @@
       var cleanInd = (indArg || (state.leadIsCustom ? state.leadCustomCategory : state.leadCategory) || 'Restaurants').trim();
       if (!cleanCity || !cleanInd) return;
 
+      var isCustomSearch = Boolean(state.leadIsCustom);
+      var placesKey = (state.googlePlacesApiKey || '').trim();
+
       state.leadsLoading = true;
       state.leadsSearchedOnce = true;
       state.leadError = null;
@@ -4028,53 +4167,95 @@
       renderAppContent();
 
       try {
+        // Optional Google Places API (New) override when custom search + saved Places API key
+        if (isCustomSearch && placesKey) {
+          var gpLeads = await searchGooglePlacesNew(cleanInd, cleanCity, placesKey);
+          state.leads = gpLeads;
+          state.leadLastSearched = {
+            city: cleanCity,
+            industry: cleanInd,
+            bboxText: '',
+            mirrorUsed: 'places.googleapis.com',
+            resolvedName: cleanCity
+          };
+          state.leadStatusMessage = gpLeads.length > 0
+            ? 'Found ' + gpLeads.length + ' results for "' + cleanInd + '" in ' + cleanCity + ' via Google Places API (New)'
+            : '0 Google Places results matched "' + cleanInd + ' in ' + cleanCity + '".';
+          return;
+        }
+
         var box = await resolveLocationBBox(cleanCity);
         var bboxStr = box.south + ',' + box.west + ',' + box.north + ',' + box.east;
-        var clauses = buildOverpassClauses(cleanInd, bboxStr);
-        var overpassQl = '[out:json][timeout:25];(' + clauses.join('') + ');out center tags 80;';
+        var clauses = isCustomSearch
+          ? buildCustomOverpassClauses(cleanInd, bboxStr)
+          : buildOverpassClauses(cleanInd, bboxStr);
+        var ovTimeoutSec = isCustomSearch ? 15 : 25;
+        var overpassQl = '[out:json][timeout:' + ovTimeoutSec + '];(' + clauses.join('') + ');out center tags 80;';
 
-        var ovRes = await queryOverpassWithMirrors(overpassQl);
-        var rawElements = ovRes.elements || [];
-
-        var seen = {};
         var uniqueLeads = [];
-        rawElements.forEach(function (el) {
-          var parsed = extractRealOsmLead(el, cleanInd, cleanCity);
-          if (!parsed) return;
-          var dedupKey = parsed.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-          if (!dedupKey || dedupKey.length < 2) return;
-          if (seen[dedupKey]) {
-            if (!seen[dedupKey].website && parsed.website) {
-              seen[dedupKey].website = parsed.website;
-              seen[dedupKey].audit = runLiveAudit(parsed.website);
+        var usedSource = '';
+        var fallbackNote = '';
+
+        try {
+          var ovRes = await queryOverpassWithMirrors(overpassQl, isCustomSearch ? 16500 : 26000);
+          var rawElements = ovRes.elements || [];
+          usedSource = ovRes.mirrorUsed;
+
+          var seen = {};
+          rawElements.forEach(function (el) {
+            var parsed = extractRealOsmLead(el, cleanInd, cleanCity);
+            if (!parsed) return;
+            var dedupKey = parsed.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+            if (!dedupKey || dedupKey.length < 2) return;
+            if (seen[dedupKey]) {
+              if (!seen[dedupKey].website && parsed.website) {
+                seen[dedupKey].website = parsed.website;
+                seen[dedupKey].audit = runLiveAudit(parsed.website);
+              }
+              if (!seen[dedupKey].hasPhone && parsed.hasPhone) {
+                seen[dedupKey].phone = parsed.phone;
+                seen[dedupKey].hasPhone = true;
+              }
+              return;
             }
-            if (!seen[dedupKey].hasPhone && parsed.hasPhone) {
-              seen[dedupKey].phone = parsed.phone;
-              seen[dedupKey].hasPhone = true;
-            }
-            return;
+            seen[dedupKey] = parsed;
+            uniqueLeads.push(parsed);
+          });
+        } catch (ovErr) {
+          if (!isCustomSearch) throw ovErr;
+          // Custom text search fallback to Nominatim when Overpass mirrors 504/timeout/fail
+          fallbackNote = 'Overpass unavailable (' + ((ovErr && ovErr.message) ? ovErr.message.slice(0, 90) : 'timeout/error') + ') → used Nominatim fallback';
+          uniqueLeads = await searchNominatimCustomFallback(cleanInd, cleanCity);
+          usedSource = 'Nominatim Direct Search';
+        }
+
+        // If custom Overpass returned 0 matches cleanly, also check Nominatim direct search cleanly
+        if (isCustomSearch && uniqueLeads.length === 0 && !fallbackNote) {
+          var nomExtra = await searchNominatimCustomFallback(cleanInd, cleanCity);
+          if (nomExtra.length > 0) {
+            uniqueLeads = nomExtra;
+            usedSource = 'Nominatim Direct Search';
+            fallbackNote = 'Overpass returned 0 matches → checked Nominatim directory';
           }
-          seen[dedupKey] = parsed;
-          uniqueLeads.push(parsed);
-        });
+        }
 
         state.leads = uniqueLeads;
         state.leadLastSearched = {
           city: cleanCity,
           industry: cleanInd,
           bboxText: bboxStr,
-          mirrorUsed: ovRes.mirrorUsed,
+          mirrorUsed: usedSource,
           resolvedName: box.displayName
         };
 
         if (uniqueLeads.length > 0) {
-          state.leadStatusMessage = 'Found ' + uniqueLeads.length + ' real OpenStreetMap listings for "' + cleanInd + '" in ' + cleanCity + ' (' + ovRes.mirrorUsed + ' • bbox ' + bboxStr + ')';
+          state.leadStatusMessage = 'Found ' + uniqueLeads.length + ' real OpenStreetMap listings for "' + cleanInd + '" in ' + cleanCity + ' (' + usedSource + (fallbackNote ? ' • ' + fallbackNote : ' • bbox ' + bboxStr) + ')';
         } else {
-          state.leadStatusMessage = '0 OpenStreetMap elements matched "' + cleanInd + '" inside bbox ' + bboxStr + ' (' + ovRes.mirrorUsed + '). Try another category or broader region.';
+          state.leadStatusMessage = '0 OpenStreetMap elements matched "' + cleanInd + '" in ' + cleanCity + ' (' + usedSource + '). Try a broader keyword or enable Google Places override.';
         }
       } catch (e) {
         state.leads = [];
-        state.leadError = (e && e.message) ? e.message : 'Failed to query OpenStreetMap Overpass API.';
+        state.leadError = (e && e.message) ? e.message : 'Failed to query OpenStreetMap API.';
         state.leadStatusMessage = null;
       } finally {
         state.leadsLoading = false;
@@ -4472,10 +4653,29 @@
                     '<p class="card-sub" style="color:#78350F;">Live POI directory extraction with HTTP audits, SSL checks, CSV export &amp; 1-click CRM import</p>' +
                   '</div>' +
                 '</div>' +
-                '<button type="button" data-action="export-leads-csv" ' + (filtered.length === 0 ? 'disabled' : '') + ' class="btn btn-amber">' +
-                  icon('download', 14) + '<span>Export to CSV (' + filtered.length + ')</span>' +
-                '</button>' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                  '<button type="button" data-action="toggle-gplaces-config" class="btn ' + (state.googlePlacesApiKey ? 'btn-soft' : 'btn-white') + '" style="' + (state.googlePlacesApiKey ? 'background:#ECFDF5;color:#065F46;border-color:#6EE7B7;' : '') + '">' +
+                    icon('key', 14) + '<span>' + (state.googlePlacesApiKey ? 'Google Places Override On' : 'Places API Key (Optional)') + '</span>' +
+                  '</button>' +
+                  '<button type="button" data-action="export-leads-csv" ' + (filtered.length === 0 ? 'disabled' : '') + ' class="btn btn-amber">' +
+                    icon('download', 14) + '<span>Export to CSV (' + filtered.length + ')</span>' +
+                  '</button>' +
+                '</div>' +
               '</div>' +
+
+              (state.showGooglePlacesConfig
+                ? '<div style="padding:12px 14px;border-radius:12px;background:#FFFDF7;border:1px solid #FCD34D;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">' +
+                    '<div style="flex:1;min-width:220px;">' +
+                      '<div style="font-size:11px;font-weight:800;text-transform:uppercase;color:#78350F;">Google Places API (New) Key Override for Custom Searches</div>' +
+                      '<div style="font-size:11px;color:#78350F;margin-top:2px;">Optional: when saved, Custom Text Box queries route through Google Places API (New) for phone &amp; website coverage.</div>' +
+                    '</div>' +
+                    '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                      '<input id="lead-gplaces-key-input" type="password" value="' + escapeHtml(state.googlePlacesApiKey || '') + '" placeholder="AIza..." class="input font-mono" style="width:220px;font-size:12px;padding:6px 10px;" />' +
+                      '<button type="button" data-action="save-gplaces-key" class="btn btn-amber" style="padding:6px 12px;font-size:12px;">Save Key</button>' +
+                      (state.googlePlacesApiKey ? '<button type="button" data-action="clear-gplaces-key" class="btn btn-white" style="padding:6px 10px;font-size:12px;color:#BE123C;">Clear</button>' : '') +
+                    '</div>' +
+                  '</div>'
+                : '') +
 
               '<form id="lead-search-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;align-items:end;">' +
                 '<div style="display:flex;flex-direction:column;gap:4px;">' +
@@ -7408,6 +7608,24 @@
           renderAppContent();
           showToast('Added "' + osmLead.name + '" to CRM & Outreach Pipeline!');
         }
+      } else if (action === 'toggle-gplaces-config') {
+        state.showGooglePlacesConfig = !state.showGooglePlacesConfig;
+        renderAppContent();
+      } else if (action === 'save-gplaces-key') {
+        var gpEl = document.getElementById('lead-gplaces-key-input');
+        var cleanGp = gpEl ? (gpEl.value || '').trim() : '';
+        state.googlePlacesApiKey = cleanGp;
+        if (cleanGp) safeSetStorage(STORAGE_KEYS.GOOGLE_PLACES_KEY, cleanGp);
+        else safeRemoveStorage(STORAGE_KEYS.GOOGLE_PLACES_KEY);
+        state.showGooglePlacesConfig = false;
+        renderAppContent();
+        showToast(cleanGp ? 'Google Places API override key saved for custom searches!' : 'Google Places key cleared.');
+      } else if (action === 'clear-gplaces-key') {
+        state.googlePlacesApiKey = '';
+        safeRemoveStorage(STORAGE_KEYS.GOOGLE_PLACES_KEY);
+        state.showGooglePlacesConfig = false;
+        renderAppContent();
+        showToast('Google Places override cleared.');
       } else if (action === 'toggle-lead-custom') {
         state.leadIsCustom = !state.leadIsCustom;
         if (state.leadIsCustom && !state.leadCustomCategory) state.leadCustomCategory = state.leadCategory;
