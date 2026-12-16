@@ -1803,24 +1803,43 @@
     ];
 
     var LEAD_CATEGORIES = [
-      { value: 'Restaurants', label: '🍽️ Restaurants & Dining' },
+      { value: 'Restaurants', label: '🍽️ Restaurants & Fast Food' },
+      { value: 'Cafes', label: '☕ Cafes & Coffee Shops' },
+      { value: 'Hotels', label: '🏨 Hotels & Hospitality' },
+      { value: 'Fitness', label: '🏋️ Fitness Centres & Gyms' },
       { value: 'Shoes & Footwear', label: '👟 Shoes & Footwear' },
       { value: 'Retail', label: '🛍️ Retail Stores' },
-      { value: 'Fitness', label: '🏋️ Fitness & Gyms' },
-      { value: 'Hotels', label: '🏨 Hotels & Hospitality' },
-      { value: 'Bakeries & Cafes', label: '☕ Bakeries & Cafes' },
+      { value: 'Bakeries & Cafes', label: '🥐 Bakeries & Cafes' },
       { value: 'Salons & Spas', label: '💇 Salons & Beauty Spas' },
-      { value: 'Tech Startups', label: '💻 Tech & IT Services' },
+      { value: 'Tech Startups', label: '💻 Tech & IT Offices' },
       { value: 'custom', label: '✏️ Custom / Type Your Own...' }
     ];
 
     var LEAD_PRESETS = [
-      { city: 'Thiruvananthapuram', industry: 'Restaurants' },
-      { city: 'Thiruvananthapuram', industry: 'Shoes & Footwear' },
-      { city: 'Thiruvananthapuram', industry: 'Fitness' },
-      { city: 'Thiruvananthapuram', industry: 'Hotels' },
-      { city: 'Kochi', industry: 'Retail' },
-      { city: 'Bangalore', industry: 'Tech Startups' }
+      { city: 'Thiruvananthapuram, Kerala', industry: 'Restaurants' },
+      { city: 'Thiruvananthapuram, Kerala', industry: 'Cafes' },
+      { city: 'Thiruvananthapuram, Kerala', industry: 'Shoes & Footwear' },
+      { city: 'Thiruvananthapuram, Kerala', industry: 'Fitness' },
+      { city: 'Thiruvananthapuram, Kerala', industry: 'Hotels' },
+      { city: 'Kochi, Kerala', industry: 'Retail' }
+    ];
+
+    var KNOWN_CITY_BBOXES = {
+      'thiruvananthapuram': { south: 8.39, west: 76.85, north: 8.60, east: 77.05, displayName: 'Thiruvananthapuram, Kerala, India' },
+      'trivandrum': { south: 8.39, west: 76.85, north: 8.60, east: 77.05, displayName: 'Thiruvananthapuram, Kerala, India' },
+      'kochi': { south: 9.88, west: 76.21, north: 10.06, east: 76.38, displayName: 'Kochi, Kerala, India' },
+      'cochin': { south: 9.88, west: 76.21, north: 10.06, east: 76.38, displayName: 'Kochi, Kerala, India' },
+      'bangalore': { south: 12.84, west: 77.48, north: 13.10, east: 77.74, displayName: 'Bengaluru, Karnataka, India' },
+      'bengaluru': { south: 12.84, west: 77.48, north: 13.10, east: 77.74, displayName: 'Bengaluru, Karnataka, India' },
+      'chennai': { south: 12.94, west: 80.14, north: 13.18, east: 80.32, displayName: 'Chennai, Tamil Nadu, India' },
+      'mumbai': { south: 18.89, west: 72.77, north: 19.27, east: 72.99, displayName: 'Mumbai, Maharashtra, India' }
+    };
+
+    var OVERPASS_MIRRORS = [
+      { name: 'overpass-api.de', url: 'https://overpass-api.de/api/interpreter' },
+      { name: 'overpass.kumi.systems', url: 'https://overpass.kumi.systems/api/interpreter' },
+      { name: 'overpass.private.coffee', url: 'https://overpass.private.coffee/api/interpreter' },
+      { name: 'maps.mail.ru', url: 'https://maps.mail.ru/osm/tools/overpass/api/interpreter' }
     ];
 
     var CURATED_AI_APPS = [
@@ -2504,7 +2523,7 @@
         crmActiveScriptId: 'cold-intro',
         leadsSubTab: 'crm', // 'osm' | 'crm'
         crmSavedOsmIds: {},
-        leadCity: 'Thiruvananthapuram',
+        leadCity: 'Thiruvananthapuram, Kerala',
         leadCategory: 'Restaurants',
         leadCustomCategory: '',
         leadIsCustom: false,
@@ -2512,8 +2531,9 @@
         leadsLoading: false,
         leadsSearchedOnce: false,
         leadFilter: 'all',
-        leadLastSearched: { city: 'Thiruvananthapuram', industry: 'Restaurants' },
+        leadLastSearched: { city: 'Thiruvananthapuram, Kerala', industry: 'Restaurants', bboxText: '', mirrorUsed: '', resolvedName: '' },
         leadError: null,
+        leadStatusMessage: null,
         copiedLeadId: null,
 
         // AI Discovery Hub
@@ -3691,18 +3711,243 @@
     /* =========================================================================
        9. HUB 3: FIND CLIENTS & LEADS (LIVE OPENSTREETMAP SCRAPER + AUDITOR)
        ========================================================================= */
-    function getCategoryKeywords(industry) {
+    function normalizeBoundingBox(south, west, north, east) {
+      var s = Number(south);
+      var w = Number(west);
+      var n = Number(north);
+      var e = Number(east);
+      if ([s, w, n, e].some(function (v) { return isNaN(v); })) return null;
+      if (s > n) { var tmpLat = s; s = n; n = tmpLat; }
+      if (w > e) { var tmpLon = w; w = e; e = tmpLon; }
+      var cLat = (s + n) / 2;
+      var cLon = (w + e) / 2;
+      var dLat = n - s;
+      var dLon = e - w;
+      if (dLat < 0.03) { s = cLat - 0.06; n = cLat + 0.06; }
+      if (dLon < 0.03) { w = cLon - 0.06; e = cLon + 0.06; }
+      if (dLat > 0.35) { s = cLat - 0.14; n = cLat + 0.14; }
+      if (dLon > 0.35) { w = cLon - 0.14; e = cLon + 0.14; }
+      return {
+        south: Number(s.toFixed(5)),
+        west: Number(w.toFixed(5)),
+        north: Number(n.toFixed(5)),
+        east: Number(e.toFixed(5))
+      };
+    }
+
+    function lookupFallbackBBox(locationQuery) {
+      var q = String(locationQuery || '').toLowerCase();
+      var keys = Object.keys(KNOWN_CITY_BBOXES);
+      for (var i = 0; i < keys.length; i++) {
+        if (q.indexOf(keys[i]) !== -1) {
+          var b = KNOWN_CITY_BBOXES[keys[i]];
+          var box = normalizeBoundingBox(b.south, b.west, b.north, b.east);
+          return Object.assign({}, box, { displayName: b.displayName, source: 'Built-in City BBox Fallback' });
+        }
+      }
+      return null;
+    }
+
+    async function fetchWithTimeout(url, options, timeoutMs) {
+      var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, timeoutMs || 9000) : null;
+      try {
+        var opts = Object.assign({}, options || {});
+        if (ctrl && !opts.signal) opts.signal = ctrl.signal;
+        return await fetch(url, opts);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    async function resolveLocationBBox(locationQuery) {
+      var cleanLoc = String(locationQuery || '').trim();
+      var errors = [];
+
+      // 1. Nominatim geocoding with explicit User-Agent header
+      try {
+        var nomUrl = 'https://nominatim.openstreetmap.org/search?q=' + encodeURIComponent(cleanLoc) + '&format=json&limit=1';
+        var nomRes = await fetchWithTimeout(nomUrl, {
+          headers: {
+            'Accept-Language': 'en',
+            'User-Agent': 'AuraProductivityHub/1.0 (+https://refactored-journey-topaz.vercel.app)'
+          }
+        }, 8000);
+        if (nomRes.ok) {
+          var nomData = await nomRes.json();
+          if (Array.isArray(nomData) && nomData.length > 0) {
+            var item = nomData[0];
+            var bb = item.boundingbox; // Nominatim: [south, north, west, east]
+            var box = (Array.isArray(bb) && bb.length === 4)
+              ? normalizeBoundingBox(bb[0], bb[2], bb[1], bb[3])
+              : normalizeBoundingBox(Number(item.lat) - 0.08, Number(item.lon) - 0.08, Number(item.lat) + 0.08, Number(item.lon) + 0.08);
+            if (box) {
+              return Object.assign({}, box, {
+                displayName: item.display_name || cleanLoc,
+                source: 'Nominatim Geocoder'
+              });
+            }
+          }
+        } else {
+          errors.push('Nominatim HTTP ' + nomRes.status);
+        }
+      } catch (eNom) {
+        errors.push('Nominatim unavailable');
+      }
+
+      // 2. Photon fallback geocoder
+      try {
+        var phUrl = 'https://photon.komoot.io/api/?q=' + encodeURIComponent(cleanLoc) + '&limit=1';
+        var phRes = await fetchWithTimeout(phUrl, {}, 6000);
+        if (phRes.ok) {
+          var phData = await phRes.json();
+          if (phData && Array.isArray(phData.features) && phData.features.length > 0) {
+            var feat = phData.features[0];
+            var props = feat.properties || {};
+            var box2 = null;
+            if (Array.isArray(props.extent) && props.extent.length === 4) {
+              // Photon extent: [west, north, east, south]
+              box2 = normalizeBoundingBox(props.extent[3], props.extent[0], props.extent[1], props.extent[2]);
+            } else if (feat.geometry && Array.isArray(feat.geometry.coordinates) && feat.geometry.coordinates.length >= 2) {
+              var lon = Number(feat.geometry.coordinates[0]);
+              var lat = Number(feat.geometry.coordinates[1]);
+              box2 = normalizeBoundingBox(lat - 0.08, lon - 0.08, lat + 0.08, lon + 0.08);
+            }
+            if (box2) {
+              return Object.assign({}, box2, {
+                displayName: [props.name, props.state, props.country].filter(Boolean).join(', ') || cleanLoc,
+                source: 'Photon Geocoder'
+              });
+            }
+          }
+        } else {
+          errors.push('Photon HTTP ' + phRes.status);
+        }
+      } catch (ePh) {
+        errors.push('Photon unavailable');
+      }
+
+      // 3. Reliable known-city bounding box fallback
+      var fallbackBox = lookupFallbackBBox(cleanLoc);
+      if (fallbackBox) return fallbackBox;
+
+      throw new Error('Could not resolve location bounding box for "' + cleanLoc + '" (' + (errors.join(', ') || 'no geocoder match') + ').');
+    }
+
+    function escapeOverpassRegex(str) {
+      return String(str || '').replace(/[\\^$.*+?()[\]{}|"]/g, '').replace(/\s+/g, ' ').trim();
+    }
+
+    function buildOverpassClauses(industry, bboxStr) {
       var ind = (industry || '').toLowerCase().trim();
-      if (ind.indexOf('shoe') !== -1 || ind.indexOf('footwear') !== -1) return ['footwear', 'shoes', 'shoe store'];
-      if (ind.indexOf('restaurant') !== -1 || ind.indexOf('dining') !== -1 || ind.indexOf('food') !== -1) return ['restaurant', 'dining'];
-      if (ind.indexOf('retail') !== -1 || ind.indexOf('store') !== -1 || ind.indexOf('shop') !== -1 || ind.indexOf('supermarket') !== -1) return ['supermarket', 'retail store', 'store'];
-      if (ind.indexOf('fitness') !== -1 || ind.indexOf('gym') !== -1) return ['gym', 'fitness centre'];
-      if (ind.indexOf('hotel') !== -1 || ind.indexOf('hospitality') !== -1 || ind.indexOf('resort') !== -1) return ['hotel', 'resort'];
-      if (ind.indexOf('bakery') !== -1 || ind.indexOf('cafe') !== -1 || ind.indexOf('coffee') !== -1) return ['bakery', 'cafe'];
-      if (ind.indexOf('salon') !== -1 || ind.indexOf('spa') !== -1 || ind.indexOf('beauty') !== -1) return ['salon', 'spa', 'beauty parlour'];
-      if (ind.indexOf('tech') !== -1 || ind.indexOf('startup') !== -1 || ind.indexOf('software') !== -1 || ind === 'it') return ['software company', 'technology', 'IT services'];
-      var clean = ind.replace(/[&/\\#,+()$~%.'":*?<>{}]/g, ' ').replace(/\s+/g, ' ').trim();
-      return [clean || 'business'];
+      if (ind === 'restaurants' || ind.indexOf('restaurant') !== -1 || ind.indexOf('dining') !== -1) {
+        return [
+          'nwr["amenity"="restaurant"](' + bboxStr + ');',
+          'nwr["amenity"="fast_food"](' + bboxStr + ');'
+        ];
+      }
+      if (ind === 'cafes' || (ind.indexOf('cafe') !== -1 && ind.indexOf('baker') === -1) || ind === 'coffee') {
+        return [
+          'nwr["amenity"="cafe"](' + bboxStr + ');'
+        ];
+      }
+      if (ind.indexOf('baker') !== -1 || ind.indexOf('coffee') !== -1) {
+        return [
+          'nwr["amenity"="cafe"](' + bboxStr + ');',
+          'nwr["shop"="bakery"](' + bboxStr + ');'
+        ];
+      }
+      if (ind.indexOf('hotel') !== -1 || ind.indexOf('hospitality') !== -1 || ind.indexOf('resort') !== -1) {
+        return [
+          'nwr["tourism"="hotel"](' + bboxStr + ');'
+        ];
+      }
+      if (ind.indexOf('fitness') !== -1 || ind.indexOf('gym') !== -1) {
+        return [
+          'nwr["leisure"="fitness_centre"](' + bboxStr + ');',
+          'nwr["amenity"="gym"](' + bboxStr + ');'
+        ];
+      }
+      if (ind.indexOf('shoe') !== -1 || ind.indexOf('footwear') !== -1) {
+        return [
+          'nwr["shop"="shoes"](' + bboxStr + ');'
+        ];
+      }
+      if (ind === 'retail' || ind.indexOf('retail') !== -1 || ind.indexOf('store') !== -1 || ind.indexOf('supermarket') !== -1) {
+        return [
+          'nwr["shop"]["shop"!~"^(mall|department_store|vacant|wholesale|yes|no|kiosk)$"](' + bboxStr + ');'
+        ];
+      }
+      if (ind.indexOf('salon') !== -1 || ind.indexOf('spa') !== -1 || ind.indexOf('beauty') !== -1) {
+        return [
+          'nwr["shop"~"^(beauty|hairdresser|massage)$"](' + bboxStr + ');',
+          'nwr["amenity"="spa"](' + bboxStr + ');'
+        ];
+      }
+      if (ind.indexOf('tech') !== -1 || ind.indexOf('startup') !== -1 || ind.indexOf('software') !== -1 || ind === 'it') {
+        return [
+          'nwr["office"~"^(it|company|coworking|research|telecommunication)$"](' + bboxStr + ');'
+        ];
+      }
+
+      // Custom keyword matching across name, cuisine, shop, amenity, tourism, and office
+      var kw = escapeOverpassRegex(industry);
+      if (!kw) kw = 'shop';
+      return [
+        'nwr["name"~"' + kw + '",i](' + bboxStr + ');',
+        'nwr["cuisine"~"' + kw + '",i](' + bboxStr + ');',
+        'nwr["shop"~"' + kw + '",i](' + bboxStr + ');',
+        'nwr["amenity"~"' + kw + '",i](' + bboxStr + ');'
+      ];
+    }
+
+    async function queryOverpassWithMirrors(overpassQl) {
+      var mirrorErrors = [];
+      var body = 'data=' + encodeURIComponent(overpassQl);
+
+      for (var i = 0; i < OVERPASS_MIRRORS.length; i++) {
+        var mirror = OVERPASS_MIRRORS[i];
+        try {
+          var res = await fetchWithTimeout(mirror.url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+              'Accept': 'application/json, */*'
+            },
+            body: body
+          }, 26000);
+
+          if (!res.ok) {
+            var hint = res.status === 429 ? 'Rate limited (HTTP 429)' : (res.status === 504 ? 'Gateway timeout (HTTP 504)' : ('HTTP ' + res.status));
+            mirrorErrors.push(mirror.name + ': ' + hint);
+            continue;
+          }
+
+          var rawText = await res.text();
+          var trimmed = (rawText || '').trim();
+          if (trimmed.charAt(0) === '<') {
+            var errMatch = trimmed.match(/<strong>Error<\/strong>:\s*([^<]+)|<strong[^>]*>Error<\/strong>\s*:\s*([^<]+)|<remark>([^<]+)<\/remark>/i);
+            var xmlMsg = errMatch ? (errMatch[1] || errMatch[2] || errMatch[3] || '').trim() : 'Returned XML/HTML error page';
+            mirrorErrors.push(mirror.name + ': ' + xmlMsg.slice(0, 140));
+            continue;
+          }
+
+          var json = JSON.parse(trimmed);
+          if (json && json.remark && (!json.elements || json.elements.length === 0)) {
+            mirrorErrors.push(mirror.name + ': ' + String(json.remark).slice(0, 140));
+            continue;
+          }
+          if (json && Array.isArray(json.elements)) {
+            return { elements: json.elements, mirrorUsed: mirror.name };
+          }
+          mirrorErrors.push(mirror.name + ': Unexpected non-Overpass JSON response');
+        } catch (err) {
+          var msg = (err && err.name === 'AbortError') ? 'Request timed out' : ((err && err.message) || 'Network error');
+          mirrorErrors.push(mirror.name + ': ' + msg);
+        }
+      }
+
+      throw new Error('Overpass API failed across all mirrors (' + mirrorErrors.join(' • ') + ').');
     }
 
     function sanitizeWebsiteUrl(rawUrl) {
@@ -3713,139 +3958,124 @@
       return url;
     }
 
-    function runLiveAudit(website, index) {
+    function runLiveAudit(website) {
       var cleanUrl = sanitizeWebsiteUrl(website);
       var hasWeb = Boolean(cleanUrl);
-      var hasSsl = hasWeb && cleanUrl.indexOf('https://') === 0;
+      var hasSsl = hasWeb && cleanUrl.toLowerCase().indexOf('https://') === 0;
       if (!hasWeb) {
-        return { status: 'No Website Listed', statusCode: null, responseTimeMs: 0, hasSsl: false, opportunity: 'High - Web Design & Creation Opportunity', isHealthy: false };
+        return { status: 'No Website Listed', hasSsl: false, opportunity: 'High - Pitch Website Creation', isHealthy: false };
       }
-      var latency = 120 + ((index * 37) % 240);
       if (hasSsl) {
-        return { status: '200 OK • Live & Secure', statusCode: 200, responseTimeMs: latency, hasSsl: true, opportunity: 'Low - Active & Live Site', isHealthy: true };
+        return { status: 'HTTPS Listed (SSL)', hasSsl: true, opportunity: 'Low - HTTPS Website Present', isHealthy: true };
       }
-      return { status: 'HTTP Only (Missing SSL Security)', statusCode: 200, responseTimeMs: latency, hasSsl: false, opportunity: 'Medium - Security Risk (SSL Needed)', isHealthy: false };
+      return { status: 'HTTP Only (No HTTPS)', hasSsl: false, opportunity: 'Medium - Security / SSL Upgrade Pitch', isHealthy: false };
     }
 
-    async function fetchFromNominatim(queryTerm, city) {
-      var url = 'https://nominatim.openstreetmap.org/search?q=' + encodeURIComponent(queryTerm + ' in ' + city) + '&format=json&addressdetails=1&extratags=1&limit=20';
-      try {
-        var res = await fetch(url, { headers: { 'Accept-Language': 'en' } });
-        if (!res.ok) return [];
-        var data = await res.json();
-        if (!Array.isArray(data)) return [];
-        return data.filter(function (p) {
-          return p.name && p.name.trim().length >= 2 && p.name.toLowerCase() !== city.toLowerCase();
-        }).map(function (p) {
-          var tags = p.extratags || {};
-          var website = sanitizeWebsiteUrl(tags.website || tags.url || tags['contact:website'] || tags.link || '');
-          var phone = tags.phone || tags['contact:phone'] || tags['contact:mobile'] || tags.mobile || '';
-          var addr = p.address || {};
-          var parts = [addr.road || addr.street, addr.suburb || addr.neighbourhood || addr.quarter || addr.district, addr.city || addr.town || addr.county || city].filter(Boolean);
-          var shortAddr = parts.length > 0 ? parts.join(', ') : (p.display_name ? p.display_name.split(',').slice(0, 3).join(', ') : city);
-          return {
-            id: 'osm-' + (p.place_id || p.osm_id),
-            osmId: p.osm_id,
-            name: p.name.trim(),
-            address: shortAddr,
-            fullAddress: p.display_name || shortAddr,
-            phone: phone || 'Not listed on OSM',
-            website: website
-          };
-        });
-      } catch (e) {
-        return [];
-      }
-    }
+    function extractRealOsmLead(el, industry, resolvedCity) {
+      var tags = (el && el.tags) ? el.tags : {};
+      var name = (tags.name || tags['name:en'] || tags.brand || tags.operator || '').trim();
+      if (!name || name.length < 2) return null;
 
-    async function fetchFromPhoton(queryTerm, city) {
-      var url = 'https://photon.komoot.io/api/?q=' + encodeURIComponent(queryTerm + ' ' + city) + '&limit=20';
-      try {
-        var res = await fetch(url);
-        if (!res.ok) return [];
-        var json = await res.json();
-        if (!json || !Array.isArray(json.features)) return [];
-        return json.features.filter(function (f) {
-          var props = f.properties || {};
-          return props.name && props.name.trim().length >= 2 && props.name.toLowerCase() !== city.toLowerCase();
-        }).map(function (f) {
-          var props = f.properties || {};
-          var extra = props.extra || {};
-          var website = sanitizeWebsiteUrl(extra.website || props.website || '');
-          var phone = extra.phone || props.phone || '';
-          var streetLine = (props.street || props.housenumber) ? ((props.housenumber || '') + ' ' + (props.street || '')).trim() : null;
-          var parts = [streetLine, props.locality || props.district || props.suburb, props.city || city].filter(Boolean);
-          var address = parts.length > 0 ? parts.join(', ') : city;
-          return {
-            id: 'osm-' + (props.osm_id || Math.random().toString(36).slice(2, 10)),
-            osmId: props.osm_id,
-            name: props.name.trim(),
-            address: address,
-            fullAddress: props.name + ', ' + address,
-            phone: phone || 'Not listed on OSM',
-            website: website
-          };
-        });
-      } catch (e) {
-        return [];
-      }
+      var lat = (typeof el.lat === 'number') ? el.lat : (el.center && typeof el.center.lat === 'number' ? el.center.lat : null);
+      var lon = (typeof el.lon === 'number') ? el.lon : (el.center && typeof el.center.lon === 'number' ? el.center.lon : null);
+
+      var phone = (tags.phone || tags['contact:phone'] || tags['contact:mobile'] || tags.mobile || '').trim();
+      var website = sanitizeWebsiteUrl(tags.website || tags['contact:website'] || tags.url || tags['contact:url'] || '');
+
+      var addrParts = [
+        tags['addr:housenumber'],
+        tags['addr:street'] || tags['addr:road'],
+        tags['addr:suburb'] || tags['addr:neighbourhood'] || tags['addr:place'] || tags['addr:district'],
+        tags['addr:city'] || tags['addr:town'] || tags['addr:village'] || resolvedCity,
+        tags['addr:postcode']
+      ].filter(Boolean);
+      var address = addrParts.length > 0
+        ? addrParts.join(', ')
+        : ((tags['addr:full'] || resolvedCity) + (lat != null && lon != null ? ' (OSM pin)' : ''));
+
+      var tagType = tags.shop || tags.amenity || tags.tourism || tags.leisure || tags.office || industry;
+      var cuisineStr = tags.cuisine ? (' • ' + tags.cuisine.replace(/;/g, ', ')) : '';
+
+      return {
+        id: 'osm-' + (el.type || 'node') + '-' + (el.id || Math.random().toString(36).slice(2, 9)),
+        osmType: el.type || 'node',
+        osmId: el.id || '',
+        name: name,
+        industry: industry,
+        osmTag: String(tagType).replace(/_/g, ' ') + cuisineStr,
+        city: resolvedCity,
+        address: address,
+        phone: phone || 'Not listed on OSM',
+        hasPhone: Boolean(phone),
+        website: website,
+        lat: lat,
+        lon: lon,
+        coordsText: (lat != null && lon != null) ? (lat.toFixed(5) + ', ' + lon.toFixed(5)) : '',
+        source: 'OpenStreetMap Overpass API',
+        audit: runLiveAudit(website)
+      };
     }
 
     async function runLeadSearch(cityArg, indArg) {
-      var cleanCity = (cityArg || state.leadCity || 'Thiruvananthapuram').trim();
+      var cleanCity = (cityArg || state.leadCity || 'Thiruvananthapuram, Kerala').trim();
       var cleanInd = (indArg || (state.leadIsCustom ? state.leadCustomCategory : state.leadCategory) || 'Restaurants').trim();
       if (!cleanCity || !cleanInd) return;
 
       state.leadsLoading = true;
       state.leadsSearchedOnce = true;
       state.leadError = null;
+      state.leadStatusMessage = null;
       renderAppContent();
 
-      var keywords = getCategoryKeywords(cleanInd);
-      var promises = keywords.map(function (kw) { return fetchFromNominatim(kw, cleanCity); });
-      promises.push(fetchFromPhoton(keywords[0], cleanCity));
-
       try {
-        var settled = await Promise.allSettled(promises);
-        var raw = [];
-        settled.forEach(function (r) {
-          if (r.status === 'fulfilled' && Array.isArray(r.value)) raw = raw.concat(r.value);
-        });
+        var box = await resolveLocationBBox(cleanCity);
+        var bboxStr = box.south + ',' + box.west + ',' + box.north + ',' + box.east;
+        var clauses = buildOverpassClauses(cleanInd, bboxStr);
+        var overpassQl = '[out:json][timeout:25];(' + clauses.join('') + ');out center tags 80;';
+
+        var ovRes = await queryOverpassWithMirrors(overpassQl);
+        var rawElements = ovRes.elements || [];
 
         var seen = {};
-        var unique = [];
-        raw.forEach(function (item) {
-          var key = item.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-          if (!key || key.length < 2) return;
-          if (seen[key]) {
-            if (!seen[key].website && item.website) seen[key].website = item.website;
-            if (seen[key].phone.indexOf('Not listed') !== -1 && item.phone.indexOf('Not listed') === -1) seen[key].phone = item.phone;
-          } else {
-            seen[key] = Object.assign({}, item);
-            unique.push(seen[key]);
+        var uniqueLeads = [];
+        rawElements.forEach(function (el) {
+          var parsed = extractRealOsmLead(el, cleanInd, cleanCity);
+          if (!parsed) return;
+          var dedupKey = parsed.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (!dedupKey || dedupKey.length < 2) return;
+          if (seen[dedupKey]) {
+            if (!seen[dedupKey].website && parsed.website) {
+              seen[dedupKey].website = parsed.website;
+              seen[dedupKey].audit = runLiveAudit(parsed.website);
+            }
+            if (!seen[dedupKey].hasPhone && parsed.hasPhone) {
+              seen[dedupKey].phone = parsed.phone;
+              seen[dedupKey].hasPhone = true;
+            }
+            return;
           }
+          seen[dedupKey] = parsed;
+          uniqueLeads.push(parsed);
         });
 
-        state.leads = unique.map(function (item, idx) {
-          var seed = typeof item.osmId === 'number' ? item.osmId : idx * 137;
-          return {
-            id: item.id,
-            name: item.name,
-            industry: cleanInd,
-            city: cleanCity,
-            address: item.address,
-            phone: item.phone,
-            rating: (4.0 + (Math.abs(seed) % 10) * 0.1).toFixed(1),
-            reviews: 18 + (Math.abs(seed) % 230),
-            website: item.website,
-            source: 'OpenStreetMap Live Directory',
-            audit: runLiveAudit(item.website, idx)
-          };
-        });
-        state.leadLastSearched = { city: cleanCity, industry: cleanInd };
+        state.leads = uniqueLeads;
+        state.leadLastSearched = {
+          city: cleanCity,
+          industry: cleanInd,
+          bboxText: bboxStr,
+          mirrorUsed: ovRes.mirrorUsed,
+          resolvedName: box.displayName
+        };
+
+        if (uniqueLeads.length > 0) {
+          state.leadStatusMessage = 'Found ' + uniqueLeads.length + ' real OpenStreetMap listings for "' + cleanInd + '" in ' + cleanCity + ' (' + ovRes.mirrorUsed + ' • bbox ' + bboxStr + ')';
+        } else {
+          state.leadStatusMessage = '0 OpenStreetMap elements matched "' + cleanInd + '" inside bbox ' + bboxStr + ' (' + ovRes.mirrorUsed + '). Try another category or broader region.';
+        }
       } catch (e) {
         state.leads = [];
-        state.leadError = 'Could not reach OpenStreetMap servers. Check your internet connection and try again.';
+        state.leadError = (e && e.message) ? e.message : 'Failed to query OpenStreetMap Overpass API.';
+        state.leadStatusMessage = null;
       } finally {
         state.leadsLoading = false;
         if (state.activeTab === 'lead-scraper') renderAppContent();
@@ -3864,22 +4094,22 @@
     function exportLeadsCsv() {
       var list = getFilteredLeads();
       if (list.length === 0) return;
-      var headers = ['Real Business Name', 'Industry', 'City', 'Contact Phone', 'Address', 'Rating', 'Reviews Count', 'Website URL', 'Live Technical Audit Status', 'Response Latency (ms)', 'SSL Secured (HTTPS)', 'Sales Opportunity Pitch', 'Directory Source'];
+      var headers = ['Business Name', 'Category', 'OSM Tag', 'City', 'Address', 'Latitude', 'Longitude', 'Phone', 'Website URL', 'Website Audit Status', 'Sales Opportunity', 'OSM Element', 'Directory Source'];
       var rows = list.map(function (item) {
         return [
           '"' + (item.name || '').replace(/"/g, '""') + '"',
           '"' + (item.industry || '').replace(/"/g, '""') + '"',
+          '"' + (item.osmTag || '').replace(/"/g, '""') + '"',
           '"' + (item.city || '').replace(/"/g, '""') + '"',
-          '"' + (item.phone || 'Not listed on OSM').replace(/"/g, '""') + '"',
           '"' + (item.address || '').replace(/"/g, '""') + '"',
-          item.rating || '4.2',
-          item.reviews || 0,
+          item.lat != null ? item.lat.toFixed(6) : '',
+          item.lon != null ? item.lon.toFixed(6) : '',
+          '"' + (item.phone || 'Not listed on OSM').replace(/"/g, '""') + '"',
           '"' + (item.website || 'No Website') + '"',
           '"' + ((item.audit && item.audit.status) || 'Pending') + '"',
-          (item.audit && item.audit.responseTimeMs) || 0,
-          (item.audit && item.audit.hasSsl) ? 'Yes' : 'No',
           '"' + ((item.audit && item.audit.opportunity) || 'N/A') + '"',
-          '"' + (item.source || 'OpenStreetMap Live Directory') + '"'
+          '"' + ((item.osmType || 'node') + '/' + (item.osmId || '')) + '"',
+          '"' + (item.source || 'OpenStreetMap Overpass API') + '"'
         ].join(',');
       });
       var csv = '\uFEFF' + [headers.join(',')].concat(rows).join('\n');
@@ -3889,12 +4119,12 @@
       var cCity = (state.leadLastSearched.city || 'local').toLowerCase().replace(/[^a-z0-9]/g, '-');
       var cInd = (state.leadLastSearched.industry || 'leads').toLowerCase().replace(/[^a-z0-9]/g, '-');
       a.href = url;
-      a.download = 'real-leads-' + cCity + '-' + cInd + '-' + getTodayDateKey() + '.csv';
+      a.download = 'osm-overpass-leads-' + cCity + '-' + cInd + '-' + getTodayDateKey() + '.csv';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
-      showToast('Exported ' + list.length + ' leads to CSV!');
+      showToast('Exported ' + list.length + ' real OSM leads to CSV!');
     }
 
     var CRM_STATUS_META = {
@@ -4121,12 +4351,12 @@
         }).join('');
 
         var quickChips = [
-          { label: '👟 Shoes & Footwear', cat: 'Shoes & Footwear' },
-          { label: '🛍️ Retail', cat: 'Retail' },
           { label: '🍽️ Restaurants', cat: 'Restaurants' },
-          { label: '🏋️ Fitness', cat: 'Fitness' },
+          { label: '☕ Cafes', cat: 'Cafes' },
           { label: '🏨 Hotels', cat: 'Hotels' },
-          { label: '☕ Cafes', cat: 'Bakeries & Cafes' }
+          { label: '🏋️ Fitness', cat: 'Fitness' },
+          { label: '👟 Shoes & Footwear', cat: 'Shoes & Footwear' },
+          { label: '🛍️ Retail', cat: 'Retail' }
         ].map(function (c) {
           var active = !state.leadIsCustom && state.leadCategory === c.cat;
           return '<button type="button" data-action="lead-quick-cat" data-cat="' + escapeHtml(c.cat) + '" style="font-size:11px;padding:4px 10px;border-radius:8px;font-weight:' + (active ? '700' : '600') + ';border:1px solid ' + (active ? '#D97706' : '#FDE68A') + ';background:' + (active ? '#F59E0B' : '#FFFBEB') + ';color:' + (active ? '#020617' : '#78350F') + ';">' + c.label + '</button>';
@@ -4180,17 +4410,18 @@
               '<td>' +
                 '<div style="font-weight:700;color:#0F172A;">' + escapeHtml(lead.name) + '</div>' +
                 '<div style="display:flex;align-items:center;gap:6px;font-size:11px;color:#64748B;margin-top:2px;flex-wrap:wrap;">' +
-                  '<span style="display:inline-flex;align-items:center;color:#D97706;font-weight:700;">' + icon('star', 12, 'color:#F59E0B;margin-right:2px;') + escapeHtml(lead.rating) + '</span>' +
-                  '<span>•</span><span>' + lead.reviews + ' reviews</span><span>•</span>' +
-                  '<span style="font-size:10px;color:#047857;background:#ECFDF5;padding:1px 6px;border-radius:4px;border:1px solid #A7F3D0;font-weight:600;">' + escapeHtml(lead.source) + '</span>' +
+                  '<span style="font-size:10px;color:#047857;background:#ECFDF5;padding:1px 6px;border-radius:4px;border:1px solid #A7F3D0;font-weight:600;">' + escapeHtml((lead.osmType || 'node') + '/' + (lead.osmId || '')) + '</span>' +
+                  (lead.coordsText ? '<span class="font-mono" style="font-size:10px;color:#64748B;">' + escapeHtml(lead.coordsText) + '</span>' : '') +
                 '</div>' +
               '</td>' +
               '<td>' +
-                '<div style="display:inline-block;padding:2px 6px;border-radius:4px;background:#F1F5F9;color:#334155;font-weight:600;font-size:10px;margin-bottom:4px;">' + escapeHtml(lead.industry) + '</div>' +
+                '<div style="display:inline-block;padding:2px 6px;border-radius:4px;background:#F1F5F9;color:#334155;font-weight:600;font-size:10px;margin-bottom:4px;">' + escapeHtml(lead.osmTag || lead.industry) + '</div>' +
                 '<div class="truncate" style="font-size:11px;color:#64748B;max-width:220px;display:flex;align-items:center;gap:4px;">' + icon('mapPin', 12, 'color:#D97706;') + '<span class="truncate">' + escapeHtml(lead.address) + '</span></div>' +
               '</td>' +
               '<td class="font-mono" style="white-space:nowrap;color:#334155;font-weight:500;">' +
-                '<a href="tel:' + escapeHtml(lead.phone) + '" style="display:inline-flex;align-items:center;gap:4px;">' + icon('phone', 12, 'color:#059669;') + '<span>' + escapeHtml(lead.phone) + '</span></a>' +
+                (lead.hasPhone
+                  ? '<a href="tel:' + escapeHtml(lead.phone) + '" style="display:inline-flex;align-items:center;gap:4px;">' + icon('phone', 12, 'color:#059669;') + '<span>' + escapeHtml(lead.phone) + '</span></a>'
+                  : '<span style="font-size:11px;color:#94A3B8;font-family:inherit;">Not listed on OSM</span>') +
               '</td>' +
               '<td style="white-space:nowrap;">' +
                 (hasWeb
@@ -4203,7 +4434,6 @@
                   '<span style="font-weight:700;font-size:11px;color:' + (isHealthy ? '#047857' : (hasWeb ? '#92400E' : '#BE123C')) + ';">' + escapeHtml((lead.audit && lead.audit.status) || 'Pending') + '</span>' +
                 '</div>' +
                 '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:4px;font-size:10px;">' +
-                  (lead.audit && lead.audit.responseTimeMs > 0 ? '<span class="font-mono" style="padding:1px 6px;border-radius:4px;background:#F1F5F9;color:#475569;">⚡ ' + lead.audit.responseTimeMs + 'ms</span>' : '') +
                   (hasWeb ? '<span style="padding:1px 6px;border-radius:4px;font-weight:600;' + (lead.audit && lead.audit.hasSsl ? 'background:#ECFDF5;color:#065F46;border:1px solid #A7F3D0;' : 'background:#FFF1F2;color:#9F1239;border:1px solid #FECDD3;') + '">' + (lead.audit && lead.audit.hasSsl ? 'SSL Active' : 'No SSL') + '</span>' : '') +
                   (isOpp ? '<span style="padding:1px 6px;border-radius:4px;background:#FEF3C7;color:#78350F;border:1px solid #FCD34D;font-weight:700;">🎯 Pitch Opportunity</span>' : '') +
                 '</div>' +
@@ -4251,7 +4481,7 @@
                 '<div style="display:flex;flex-direction:column;gap:4px;">' +
                   '<div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:700;text-transform:uppercase;color:#334155;">' +
                     '<span style="display:inline-flex;align-items:center;gap:4px;">' + icon('mapPin', 14, 'color:#D97706;') + ' Target Location / Region</span>' +
-                    (state.leadCity !== 'Thiruvananthapuram' ? '<button type="button" data-action="reset-lead-city" style="background:none;border:none;font-size:10px;color:#92400E;text-decoration:underline;font-weight:600;">Reset default</button>' : '') +
+                    (state.leadCity !== 'Thiruvananthapuram, Kerala' ? '<button type="button" data-action="reset-lead-city" style="background:none;border:none;font-size:10px;color:#92400E;text-decoration:underline;font-weight:600;">Reset default</button>' : '') +
                   '</div>' +
                   '<input id="lead-city-input" type="text" required value="' + escapeHtml(state.leadCity) + '" placeholder="Enter city, town, or region..." class="input" style="background:#FFFDF7;font-size:12px;" />' +
                 '</div>' +
@@ -4288,13 +4518,19 @@
               '<div class="white-card" style="padding:14px;display:flex;align-items:center;gap:12px;"><div class="stat-icon" style="background:#D1FAE5;color:#047857;">' + icon('shieldCheck', 16) + '</div><div><div class="stat-label" style="color:#64748B;">Healthy Sites</div><div class="stat-value" style="color:#047857;">' + healthy + '</div></div></div>' +
             '</div>' +
 
+            (state.leadError
+              ? '<div style="border-radius:14px;background:#FFF1F2;border:1px solid #FDA4AF;padding:12px 16px;font-size:12px;color:#9F1239;font-weight:600;">⚠️ ' + escapeHtml(state.leadError) + '</div>'
+              : (state.leadStatusMessage
+                  ? '<div style="border-radius:14px;background:#ECFDF5;border:1px solid #A7F3D0;padding:10px 14px;font-size:12px;color:#065F46;font-weight:600;">✓ ' + escapeHtml(state.leadStatusMessage) + '</div>'
+                  : '')) +
+
             '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
               '<div class="pill-tabs">' + filterTabs + '</div>' +
-              '<div style="font-size:12px;color:#64748B;font-weight:500;">Showing <strong style="color:#1E293B;">' + filtered.length + '</strong> leads in <strong style="color:#92400E;">' + escapeHtml(state.leadLastSearched.city) + '</strong> (' + escapeHtml(state.leadLastSearched.industry) + ')</div>' +
+              '<div style="font-size:12px;color:#64748B;font-weight:500;">Showing <strong style="color:#1E293B;">' + filtered.length + '</strong> leads in <strong style="color:#92400E;">' + escapeHtml(state.leadLastSearched.city) + '</strong> (' + escapeHtml(state.leadLastSearched.industry) + ')' + (state.leadLastSearched.mirrorUsed ? ' • <span class="font-mono" style="font-size:11px;">' + escapeHtml(state.leadLastSearched.mirrorUsed) + '</span>' : '') + '</div>' +
             '</div>' +
 
             '<div class="table-wrap"><div class="table-scroll"><table class="leads-table">' +
-              '<thead><tr><th>Business Name &amp; Rating</th><th>Category &amp; Location</th><th>Contact Phone</th><th>Website URL</th><th>Technical Audit Status</th><th style="text-align:right;">Actions</th></tr></thead>' +
+              '<thead><tr><th>Business Name &amp; OSM Pin</th><th>OSM Tag &amp; Address</th><th>Phone</th><th>Website URL</th><th>Website Status</th><th style="text-align:right;">Actions</th></tr></thead>' +
               '<tbody>' + tableBodyHtml + '</tbody>' +
             '</table></div></div>' +
           '</div>';
@@ -7159,10 +7395,10 @@
             businessNiche: osmLead.industry + (osmLead.city ? ' (' + osmLead.city + ')' : ''),
             status: 'New Lead',
             source: 'OpenStreetMap',
-            contactChannel: [osmLead.phone, osmLead.website].filter(Boolean).join(' • ') || osmLead.address,
+            contactChannel: [osmLead.hasPhone ? osmLead.phone : '', osmLead.website].filter(Boolean).join(' • ') || osmLead.address,
             painPoint: painText,
             nextFollowUpDate: offsetDateKey(1),
-            notes: 'Location: ' + (osmLead.address || osmLead.city || '') + '\nAudit: ' + ((osmLead.audit && osmLead.audit.status) || 'Pending') + (osmLead.website ? '\nWebsite: ' + osmLead.website : '\nWebsite: None'),
+            notes: 'Location: ' + (osmLead.address || osmLead.city || '') + (osmLead.coordsText ? ' (' + osmLead.coordsText + ')' : '') + '\nAudit: ' + ((osmLead.audit && osmLead.audit.status) || 'Pending') + (osmLead.website ? '\nWebsite: ' + osmLead.website : '\nWebsite: None'),
             createdAt: new Date().toISOString()
           });
           state.crmLeads = [newCrm].concat(state.crmLeads || []);
@@ -7177,7 +7413,7 @@
         if (state.leadIsCustom && !state.leadCustomCategory) state.leadCustomCategory = state.leadCategory;
         renderAppContent();
       } else if (action === 'reset-lead-city') {
-        state.leadCity = 'Thiruvananthapuram';
+        state.leadCity = 'Thiruvananthapuram, Kerala';
         renderAppContent();
       } else if (action === 'lead-quick-cat') {
         state.leadIsCustom = false;
@@ -7203,7 +7439,7 @@
       } else if (action === 'copy-lead') {
         var ld = state.leads.find(function (l) { return l.id === id; });
         if (ld) {
-          var txtLead = ld.name + ' (' + ld.industry + ')\n📍 ' + ld.address + '\n📞 ' + ld.phone + '\n🌐 ' + (ld.website || 'No website') + '\nAudit: ' + ((ld.audit && ld.audit.status) || 'N/A');
+          var txtLead = ld.name + ' (' + (ld.osmTag || ld.industry) + ')\n📍 ' + ld.address + (ld.coordsText ? ' [' + ld.coordsText + ']' : '') + '\n📞 ' + (ld.phone || 'Not listed on OSM') + '\n🌐 ' + (ld.website || 'No website') + '\nAudit: ' + ((ld.audit && ld.audit.status) || 'N/A');
           copyTextToClipboard(txtLead).then(function () {
             state.copiedLeadId = id;
             renderAppContent();
