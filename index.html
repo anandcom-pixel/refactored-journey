@@ -1548,6 +1548,8 @@
       AI_STACKS: 'aura_ai_stacks',
       AI_PROVIDER: 'aura_ai_provider',
       GROQ_API_KEY: 'aura_groq_api_key',
+      OPENROUTER_API_KEY: 'openrouter_api_key',
+      OPENROUTER_MODEL: 'openrouter_model',
       GOOGLE_PLACES_KEY: 'aura_google_places_api_key'
     };
 
@@ -2568,21 +2570,25 @@
         aiEditingPromptId: null,
         aiEditingStackId: null,
         aiLoading: false,
-        aiSearchMeta: { category: 'All', need: 'Top essential tools', source: 'Curated Expert Catalog', isLiveGemini: false },
+        aiSearchMeta: { category: 'All', need: 'Top essential tools', source: 'Curated Expert Catalog', isLiveGemini: false, providerLabel: 'Curated Expert Catalog', modelUsed: 'Built-in Catalog', fallbackUsed: false },
         aiPricingFilter: 'all',
         aiResultsQuery: '',
         aiFavorites: aiFavorites,
         aiProvider: (function () {
-          var p = safeGetStorage(STORAGE_KEYS.AI_PROVIDER, 'auto');
-          return ['auto', 'groq', 'gemini'].indexOf(p) !== -1 ? p : 'auto';
+          var hasOr = Boolean(safeGetStorage('openrouter_api_key', '').trim());
+          var p = safeGetStorage(STORAGE_KEYS.AI_PROVIDER, hasOr ? 'auto_or' : 'auto');
+          return ['auto_or', 'auto', 'groq', 'openrouter', 'gemini'].indexOf(p) !== -1 ? p : (hasOr ? 'auto_or' : 'auto');
         })(),
         groqApiKey: safeGetStorage(STORAGE_KEYS.GROQ_API_KEY, ''),
         groqShowKey: false,
+        openRouterApiKey: safeGetStorage('openrouter_api_key', ''),
+        openRouterModel: safeGetStorage('openrouter_model', 'openrouter/free') || 'openrouter/free',
+        openRouterShowKey: false,
         aiApiKey: safeGetStorage('aura_gemini_api_key', ''),
         aiApiKeyModalOpen: false,
         aiApiErrorBanner: null,
         aiShowKey: false,
-        aiKeyTest: { state: 'idle', message: '' },
+        aiKeyTest: { state: 'idle', message: '', provider: '' },
 
         // Global Toast
         toastMessage: null
@@ -2706,7 +2712,7 @@
         'productivity': 'Structured daily time-blocks, venture tagging & focus sprints',
         'resale-hub': 'Give away or resell items with 1-click social sharing',
         'lead-scraper': 'Solo-founder CRM pipeline, follow-up alerts, outreach scripts & local lead finder',
-        'ai-discovery': 'Discover, evaluate, and research top AI apps with Gemini AI'
+        'ai-discovery': 'Discover, evaluate, and research top AI apps with Groq, OpenRouter & Gemini'
       };
 
       el.innerHTML =
@@ -2734,7 +2740,7 @@
               '<button type="button" data-action="switch-tab" data-tab="ai-discovery" class="nav-tab-btn ' + (state.activeTab === 'ai-discovery' ? 'active-amber' : '') + '">' +
                 icon('sparkles', 16, state.activeTab === 'ai-discovery' ? 'color:#020617;' : 'color:#D97706;') +
                 '<span>AI Discovery Hub</span>' +
-                '<span class="nav-badge" style="text-transform:uppercase;' + (state.activeTab === 'ai-discovery' ? 'background:#D97706;color:#FFFFFF;' : 'background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;') + '">Gemini AI</span>' +
+                '<span class="nav-badge" style="text-transform:uppercase;' + (state.activeTab === 'ai-discovery' ? 'background:#D97706;color:#FFFFFF;' : 'background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;') + '">AI Studio</span>' +
               '</button>' +
             '</div>' +
           '</div>' +
@@ -4934,11 +4940,58 @@
           return { data: data, modelUsed: modelId };
         }
         lastErrorMsg = await extractGroqError(res);
-        if (res.status === 401 || res.status === 403) {
+        if (res.status === 401 || res.status === 403 || res.status === 429) {
           throw new Error(lastErrorMsg);
         }
       }
       throw new Error(lastErrorMsg || 'Groq API request failed across configured models.');
+    }
+
+    var OPENROUTER_DEFAULT_MODEL = 'openrouter/free';
+
+    function parseOpenRouterJson(data) {
+      var text = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+      return parseAiToolsJsonText(text, 'openrouter');
+    }
+
+    async function callOpenRouter(apiKey, promptText, modelId) {
+      var cleanKey = (apiKey || '').trim();
+      var chosenModel = (modelId && String(modelId).trim()) || OPENROUTER_DEFAULT_MODEL;
+      var originRef = (window.location && window.location.origin && window.location.origin !== 'null')
+        ? window.location.origin
+        : 'https://refactored-journey-topaz.vercel.app';
+
+      var res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Authorization': 'Bearer ' + cleanKey,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': originRef,
+          'X-OpenRouter-Title': 'Journey Hub - AI Discovery Hub'
+        },
+        body: JSON.stringify({
+          model: chosenModel,
+          messages: [{ role: 'user', content: promptText }]
+        })
+      });
+
+      var raw = await res.text();
+      if (!res.ok) {
+        var errMsg = raw || ('HTTP ' + res.status);
+        try {
+          var parsedErr = JSON.parse(raw);
+          if (parsedErr && parsedErr.error && parsedErr.error.message) {
+            errMsg = parsedErr.error.message;
+          }
+        } catch (e) {}
+        throw new Error('OpenRouter API error (' + res.status + '): ' + errMsg);
+      }
+
+      var data = JSON.parse(raw || '{}');
+      return {
+        data: data,
+        modelUsed: (data && data.model) ? data.model : chosenModel
+      };
     }
 
     var GEMINI_PRIMARY_MODEL = 'gemini-3.8-flash';
@@ -5041,16 +5094,26 @@
       var need = overrideNeed !== undefined ? overrideNeed : state.aiSpecificNeed;
       var providerMode = state.aiProvider || 'auto';
       var groqKey = (state.groqApiKey || '').trim();
+      var openRouterKey = (state.openRouterApiKey || '').trim();
+      var openRouterModel = (state.openRouterModel || OPENROUTER_DEFAULT_MODEL).trim() || OPENROUTER_DEFAULT_MODEL;
       var geminiKey = (state.aiApiKey || '').trim();
 
       state.aiApiErrorBanner = null;
       var providersToTry = [];
       if (providerMode === 'groq') {
         if (groqKey) providersToTry.push('groq');
+      } else if (providerMode === 'openrouter') {
+        if (openRouterKey) providersToTry.push('openrouter');
       } else if (providerMode === 'gemini') {
         if (geminiKey) providersToTry.push('gemini');
-      } else {
+      } else if (providerMode === 'auto_or') {
         if (groqKey) providersToTry.push('groq');
+        if (openRouterKey) providersToTry.push('openrouter');
+        if (geminiKey) providersToTry.push('gemini');
+      } else {
+        // Auto fallback: try Groq -> OpenRouter (if configured) -> Gemini
+        if (groqKey) providersToTry.push('groq');
+        if (openRouterKey) providersToTry.push('openrouter');
         if (geminiKey) providersToTry.push('gemini');
       }
 
@@ -5069,7 +5132,15 @@
                 var gParsed = parseGroqJson(gRes.data);
                 if (gParsed.length > 0) {
                   state.aiApps = gParsed;
-                  state.aiSearchMeta = { category: cat, need: need || 'Curated Top Tools', source: 'Groq Live (' + gRes.modelUsed + ')', isLiveGemini: true };
+                  state.aiSearchMeta = {
+                    category: cat,
+                    need: need || 'Curated Top Tools',
+                    source: 'Answered by Groq (' + gRes.modelUsed + ')',
+                    isLiveGemini: true,
+                    providerLabel: 'Groq',
+                    modelUsed: gRes.modelUsed,
+                    fallbackUsed: false
+                  };
                   state.aiPricingFilter = 'all';
                   state.aiResultsQuery = '';
                   state.aiLoading = false;
@@ -5078,6 +5149,31 @@
                   return;
                 }
                 throw new Error('Groq returned an empty or unparseable JSON tool list.');
+              } else if (activeProv === 'openrouter') {
+                var orRes = await callOpenRouter(openRouterKey, prompt, openRouterModel);
+                var orParsed = parseOpenRouterJson(orRes.data);
+                if (orParsed.length > 0) {
+                  state.aiApps = orParsed;
+                  state.aiSearchMeta = {
+                    category: cat,
+                    need: need || 'Curated Top Tools',
+                    source: 'Answered by OpenRouter (' + orRes.modelUsed + ')',
+                    isLiveGemini: true,
+                    providerLabel: 'OpenRouter',
+                    modelUsed: orRes.modelUsed,
+                    fallbackUsed: attemptErrors.length > 0
+                  };
+                  state.aiPricingFilter = 'all';
+                  state.aiResultsQuery = '';
+                  state.aiLoading = false;
+                  if (attemptErrors.length > 0) {
+                    state.aiApiErrorBanner = attemptErrors.join(' | ') + ' — Switched automatically to OpenRouter (' + orRes.modelUsed + ').';
+                  }
+                  showToast('🌐 Live OpenRouter (' + orRes.modelUsed + ') generated ' + orParsed.length + ' recommendations!');
+                  if (state.activeTab === 'ai-discovery') renderAppContent();
+                  return;
+                }
+                throw new Error('OpenRouter returned an empty or unparseable JSON tool list.');
               } else {
                 var requestBody = {
                   contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -5087,7 +5183,15 @@
                 var gemParsed = parseGeminiJson(gemRes.data);
                 if (gemParsed.length > 0) {
                   state.aiApps = gemParsed;
-                  state.aiSearchMeta = { category: cat, need: need || 'Curated Top Tools', source: 'Gemini Live (' + gemRes.modelUsed + ')', isLiveGemini: true };
+                  state.aiSearchMeta = {
+                    category: cat,
+                    need: need || 'Curated Top Tools',
+                    source: 'Answered by Gemini (' + gemRes.modelUsed + ')',
+                    isLiveGemini: true,
+                    providerLabel: 'Gemini',
+                    modelUsed: gemRes.modelUsed,
+                    fallbackUsed: attemptErrors.length > 0
+                  };
                   state.aiPricingFilter = 'all';
                   state.aiResultsQuery = '';
                   state.aiLoading = false;
@@ -5109,17 +5213,27 @@
           state.aiLoading = false;
         }
       } else if (providerMode === 'groq' && !groqKey) {
-        state.aiApiErrorBanner = 'Groq provider is selected, but no Groq API Key is saved — Displaying curated recommendations.';
+        state.aiApiErrorBanner = 'Groq Only is selected, but no Groq API Key is saved — Displaying curated recommendations.';
+      } else if (providerMode === 'openrouter' && !openRouterKey) {
+        state.aiApiErrorBanner = 'OpenRouter Only is selected, but no OpenRouter API Key is saved — Displaying curated recommendations.';
       } else if (providerMode === 'gemini' && !geminiKey) {
-        state.aiApiErrorBanner = 'Gemini provider is selected, but no Gemini API Key is saved — Displaying curated recommendations.';
+        state.aiApiErrorBanner = 'Gemini Only is selected, but no Gemini API Key is saved — Displaying curated recommendations.';
       }
 
       state.aiApps = scoreAndFilterCuratedApps(cat, need);
-      state.aiSearchMeta = { category: cat, need: need || 'Curated Top Tools', source: 'Curated Expert Catalog', isLiveGemini: false };
+      state.aiSearchMeta = {
+        category: cat,
+        need: need || 'Curated Top Tools',
+        source: 'Curated Expert Catalog',
+        isLiveGemini: false,
+        providerLabel: 'Curated Expert Catalog',
+        modelUsed: 'Built-in Catalog',
+        fallbackUsed: false
+      };
       state.aiPricingFilter = 'all';
       state.aiResultsQuery = '';
       if (state.activeTab === 'ai-discovery') renderAppContent();
-      showToast((groqKey || geminiKey) ? 'Loaded curated catalog fallback.' : 'Viewing curated recommendations. Configure Groq or Gemini API key for live searches!');
+      showToast((groqKey || openRouterKey || geminiKey) ? 'Loaded curated catalog fallback.' : 'Viewing curated recommendations. Configure Groq, OpenRouter, or Gemini API key for live searches!');
     }
 
     function getMergedAiDirectoryApps() {
@@ -5497,11 +5611,16 @@
         : (state.aiSubView === 'stacks' ? 'workflow stacks' : 'AI tools');
 
       var hasGroq = Boolean(state.groqApiKey && state.groqApiKey.trim());
+      var hasOpenRouter = Boolean(state.openRouterApiKey && state.openRouterApiKey.trim());
       var hasGem = Boolean(state.aiApiKey && state.aiApiKey.trim());
-      var hasAnyKey = hasGroq || hasGem;
-      var providerStatusLabel = hasGroq && hasGem
-        ? 'Groq + Gemini Ready'
-        : (hasGroq ? 'Groq Qwen 3.8 Ready' : (hasGem ? 'Gemini Connected' : 'Curated + Custom Directory'));
+      var hasAnyKey = hasGroq || hasOpenRouter || hasGem;
+      var readyNames = [];
+      if (hasGroq) readyNames.push('Groq');
+      if (hasOpenRouter) readyNames.push('OpenRouter');
+      if (hasGem) readyNames.push('Gemini');
+      var providerStatusLabel = readyNames.length > 0
+        ? (readyNames.join(' • ') + ' Ready')
+        : 'Curated + Custom Directory';
 
       container.innerHTML =
         '<div class="hub-section animate-fade">' +
@@ -5512,9 +5631,9 @@
                 '<div>' +
                   '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
                     '<h2 class="card-title" style="color:#451A03;">AI Tool Directory, Prompt Vault &amp; Workflow Stacks</h2>' +
-                    '<span style="display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:9999px;font-size:10px;font-weight:700;' + (hasAnyKey ? 'background:#D1FAE5;color:#065F46;border:1px solid #6EE7B7;' : 'background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;') + '">' + escapeHtml(providerStatusLabel) + '</span>' +
+                    '<span id="ai-provider-status-pill" style="display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:9999px;font-size:10px;font-weight:700;' + (hasAnyKey ? 'background:#D1FAE5;color:#065F46;border:1px solid #6EE7B7;' : 'background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;') + '">' + escapeHtml(providerStatusLabel) + '</span>' +
                   '</div>' +
-                  '<p class="card-sub" style="color:#78350F;">Filter by use-case tags, run ultra-fast Groq (Qwen 3.8 27B) or Gemini queries, store prompts &amp; build stacks</p>' +
+                  '<p class="card-sub" style="color:#78350F;">Filter by use-case tags, run ultra-fast Groq, OpenRouter, or Gemini queries, store prompts &amp; build stacks</p>' +
                 '</div>' +
               '</div>' +
               '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
@@ -5522,7 +5641,7 @@
                 '<button type="button" data-action="open-ai-prompt-modal" class="btn btn-soft">' + icon('fileText', 14) + '<span>Save Prompt</span></button>' +
                 '<button type="button" data-action="open-ai-stack-modal" class="btn btn-soft">' + icon('listPlus', 14) + '<span>New Stack</span></button>' +
                 '<button type="button" data-action="open-ai-key-modal" class="btn ' + (hasAnyKey ? 'btn-soft' : 'btn-white') + '" style="' + (hasAnyKey ? 'background:#ECFDF5;color:#065F46;border-color:#6EE7B7;' : '') + '">' +
-                  icon('key', 14) + '<span>' + (hasAnyKey ? 'API Keys &amp; Provider' : 'Configure Groq / Gemini Keys') + '</span>' +
+                  icon('key', 14) + '<span>' + (hasAnyKey ? 'API Keys &amp; Provider' : 'Configure API Keys') + '</span>' +
                 '</button>' +
               '</div>' +
             '</div>' +
@@ -5533,9 +5652,11 @@
                     '<div style="display:flex;flex-direction:column;gap:4px;">' +
                       '<label for="ai-inline-provider-select" style="font-size:12px;font-weight:700;text-transform:uppercase;color:#475569;display:inline-flex;align-items:center;gap:6px;">' + icon('sparkles', 14, 'color:#D97706;') + ' AI Provider</label>' +
                       '<select id="ai-inline-provider-select" class="select" style="background:#FFFDF7;font-size:12px;">' +
+                        '<option value="auto_or" ' + (state.aiProvider === 'auto_or' ? 'selected' : '') + '>Auto: Groq → OpenRouter → Gemini fallback</option>' +
                         '<option value="auto" ' + (state.aiProvider === 'auto' ? 'selected' : '') + '>Auto: Groq first, Gemini fallback</option>' +
-                        '<option value="groq" ' + (state.aiProvider === 'groq' ? 'selected' : '') + '>Groq - Qwen 3.8 27B (Fast)</option>' +
-                        '<option value="gemini" ' + (state.aiProvider === 'gemini' ? 'selected' : '') + '>Gemini</option>' +
+                        '<option value="openrouter" ' + (state.aiProvider === 'openrouter' ? 'selected' : '') + '>OpenRouter Only</option>' +
+                        '<option value="groq" ' + (state.aiProvider === 'groq' ? 'selected' : '') + '>Groq Only</option>' +
+                        '<option value="gemini" ' + (state.aiProvider === 'gemini' ? 'selected' : '') + '>Gemini Only</option>' +
                       '</select>' +
                     '</div>' +
                     '<div style="display:flex;flex-direction:column;gap:4px;">' +
@@ -5566,11 +5687,12 @@
                   '<div class="stat-icon" style="background:rgba(253,230,138,0.7);color:#78350F;">' + icon('info', 16) + '</div>' +
                   '<div>' +
                     '<div style="font-size:13px;font-weight:700;color:#451A03;">Curated Directory Mode <span style="font-size:10px;padding:2px 8px;border-radius:9999px;background:rgba(253,230,138,0.7);border:1px solid #FCD34D;margin-left:6px;">No Live API Key</span></div>' +
-                    '<p style="margin:3px 0 0;font-size:12px;color:rgba(120,53,15,0.85);">Browse curated &amp; custom tools offline, or add a <strong>Groq (Qwen 3.8 27B)</strong> or <strong>Gemini</strong> API key for live AI recommendations.</p>' +
+                    '<p style="margin:3px 0 0;font-size:12px;color:rgba(120,53,15,0.85);">Browse curated &amp; custom tools offline, or add a <strong>Groq</strong>, <strong>OpenRouter</strong>, or <strong>Gemini</strong> API key for live AI recommendations.</p>' +
                   '</div>' +
                 '</div>' +
-                '<div style="display:flex;align-items:center;gap:8px;">' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
                   '<a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer" class="btn btn-white">Groq Key ' + icon('externalLink', 12) + '</a>' +
+                  '<a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" class="btn btn-white">OpenRouter Key ' + icon('externalLink', 12) + '</a>' +
                   '<a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" class="btn btn-white">Gemini Key ' + icon('externalLink', 12) + '</a>' +
                   '<button type="button" data-action="open-ai-key-modal" class="btn btn-amber">' + icon('key', 14) + '<span>Configure API Keys</span></button>' +
                 '</div>' +
@@ -5608,9 +5730,9 @@
             '</div>' +
           '</div>' +
 
-          '<div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:#64748B;padding:0 4px;">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12px;color:#64748B;padding:0 4px;">' +
             '<span>Showing <strong id="ai-meta-count" style="color:#1E293B;">' + activeCount + '</strong> ' + activeNoun + (state.aiUseCaseFilter !== 'All' ? ' tagged <strong style="color:#92400E;">"' + escapeHtml(state.aiUseCaseFilter) + '"</strong>' : '') + '</span>' +
-            '<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;color:#94A3B8;">' + icon('shieldCheck', 14, 'color:#059669;') + '<span>' + escapeHtml(state.aiSearchMeta.source) + '</span></span>' +
+            '<span id="ai-answered-badge" style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:3px 10px;border-radius:9999px;' + (state.aiSearchMeta.isLiveGemini ? 'background:#ECFDF5;color:#065F46;border:1px solid #A7F3D0;' : 'background:#FFFBEB;color:#78350F;border:1px solid #FDE68A;') + '">' + icon('shieldCheck', 13, 'color:' + (state.aiSearchMeta.isLiveGemini ? '#059669' : '#B45309') + ';') + '<span>' + escapeHtml(state.aiSearchMeta.source) + (state.aiSearchMeta.fallbackUsed ? ' • Auto-Fallback' : '') + '</span></span>' +
           '</div>' +
 
           '<div id="ai-cards-grid"></div>' +
@@ -5909,28 +6031,30 @@
           '</div>' +
         '</div>' +
 
-        /* 5. AI Provider & API Key Settings Modal (Groq Qwen 3.8 27B + Gemini) */
+        /* 5. AI Provider & API Key Settings Modal (Groq + OpenRouter + Gemini) */
         '<div id="modal-ai-key" class="modal-backdrop hidden" style="display:none;" aria-hidden="true" role="dialog" aria-modal="true">' +
-          '<div class="modal-panel animate-zoom" style="max-width:32rem;">' +
+          '<div class="modal-panel animate-zoom" style="max-width:34rem;">' +
             '<div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:12px;border-bottom:1px solid #FEF3C7;">' +
               '<div style="display:flex;align-items:center;gap:8px;">' +
                 '<div class="stat-icon" style="background:#FEF3C7;color:#92400E;">' + icon('key', 18) + '</div>' +
-                '<div><h3 style="margin:0;font-size:15px;font-weight:800;color:#451A03;">AI Provider &amp; API Key Settings</h3><p style="margin:0;font-size:12px;color:#78350F;">Run ultra-fast Groq (Qwen 3.8 27B), Gemini, or Auto fallback</p></div>' +
+                '<div><h3 style="margin:0;font-size:15px;font-weight:800;color:#451A03;">API Keys &amp; AI Provider Settings</h3><p style="margin:0;font-size:12px;color:#78350F;">Configure Groq, OpenRouter (openrouter/free), &amp; Gemini fallback</p></div>' +
               '</div>' +
               '<button type="button" data-action="close-modal" data-modal="modal-ai-key" class="icon-btn" aria-label="Close modal">' + icon('x', 16) + '</button>' +
             '</div>' +
-            '<form id="ai-key-form" style="margin-top:14px;display:flex;flex-direction:column;gap:14px;">' +
+            '<form id="ai-key-form" style="margin-top:14px;display:flex;flex-direction:column;gap:12px;">' +
               '<div>' +
-                '<label for="ai-provider-select" style="display:block;font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;margin-bottom:4px;">Active AI Query Provider</label>' +
+                '<label for="ai-provider-select" style="display:block;font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;margin-bottom:4px;">AI Provider Mode</label>' +
                 '<select id="ai-provider-select" class="select" style="font-size:12px;font-weight:600;">' +
+                  '<option value="auto_or">Auto: Groq → OpenRouter → Gemini fallback</option>' +
                   '<option value="auto">Auto: Groq first, Gemini fallback</option>' +
-                  '<option value="groq">Groq - Qwen 3.8 27B (Fast)</option>' +
-                  '<option value="gemini">Gemini</option>' +
+                  '<option value="openrouter">OpenRouter Only</option>' +
+                  '<option value="groq">Groq Only</option>' +
+                  '<option value="gemini">Gemini Only</option>' +
                 '</select>' +
               '</div>' +
               '<div style="padding:10px 12px;border-radius:12px;background:#FFFDF7;border:1px solid #FDE68A;">' +
                 '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">' +
-                  '<label for="groq-key-input" style="font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;">Groq API Key (Qwen 3.8 27B / GPT-OSS 20B)</label>' +
+                  '<label for="groq-key-input" style="font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;">Groq API Key (gsk_...)</label>' +
                   '<button id="groq-key-vis-btn" type="button" data-action="toggle-groq-key-vis" style="background:none;border:none;font-size:11px;color:#B45309;font-weight:600;display:inline-flex;align-items:center;gap:4px;">' +
                     icon('eye', 14) + '<span>Show</span>' +
                   '</button>' +
@@ -5940,6 +6064,26 @@
                   '<span style="font-size:11px;color:#94A3B8;">Saved locally in localStorage</span>' +
                   '<button id="groq-key-test-btn" type="button" data-action="test-groq-key" class="btn btn-soft" style="padding:5px 10px;font-size:11px;">' +
                     icon('shieldCheck', 13, 'color:#D97706;') + '<span>Test Groq Key</span>' +
+                  '</button>' +
+                '</div>' +
+              '</div>' +
+              '<div style="padding:10px 12px;border-radius:12px;background:#FFFDF7;border:1px solid #FDE68A;display:flex;flex-direction:column;gap:8px;">' +
+                '<div>' +
+                  '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">' +
+                    '<label for="openrouter-key-input" style="font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;">OpenRouter API Key (sk-or-v1-...)</label>' +
+                    '<button id="openrouter-key-vis-btn" type="button" data-action="toggle-openrouter-key-vis" style="background:none;border:none;font-size:11px;color:#B45309;font-weight:600;display:inline-flex;align-items:center;gap:4px;">' +
+                      icon('eye', 14) + '<span>Show</span>' +
+                    '</button>' +
+                  '</div>' +
+                  '<input id="openrouter-key-input" type="password" value="" placeholder="sk-or-v1-..." class="input font-mono" style="font-size:12px;" />' +
+                '</div>' +
+                '<div style="display:flex;align-items:flex-end;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+                  '<div style="flex:1;min-width:170px;">' +
+                    '<label for="openrouter-model-input" style="display:block;font-size:10px;font-weight:700;text-transform:uppercase;color:#64748B;margin-bottom:2px;">OpenRouter Model ID (Optional)</label>' +
+                    '<input id="openrouter-model-input" type="text" value="openrouter/free" placeholder="openrouter/free" class="input font-mono" style="font-size:11px;padding:5px 8px;" />' +
+                  '</div>' +
+                  '<button id="openrouter-key-test-btn" type="button" data-action="test-openrouter-key" class="btn btn-soft" style="padding:6px 10px;font-size:11px;">' +
+                    icon('shieldCheck', 13, 'color:#D97706;') + '<span>Test OpenRouter Key</span>' +
                   '</button>' +
                 '</div>' +
               '</div>' +
@@ -6434,12 +6578,18 @@
       var gBtn = document.getElementById('groq-key-vis-btn');
       if (gInp) gInp.type = state.groqShowKey ? 'text' : 'password';
       if (gBtn) gBtn.innerHTML = icon(state.groqShowKey ? 'eyeOff' : 'eye', 14) + '<span>' + (state.groqShowKey ? 'Hide' : 'Show') + '</span>';
+
+      var orInp = document.getElementById('openrouter-key-input');
+      var orBtn = document.getElementById('openrouter-key-vis-btn');
+      if (orInp) orInp.type = state.openRouterShowKey ? 'text' : 'password';
+      if (orBtn) orBtn.innerHTML = icon(state.openRouterShowKey ? 'eyeOff' : 'eye', 14) + '<span>' + (state.openRouterShowKey ? 'Hide' : 'Show') + '</span>';
     }
 
     function syncAiKeyTestUI() {
       var kt = state.aiKeyTest || { state: 'idle', message: '' };
       var btn = document.getElementById('ai-key-test-btn');
       var gBtn = document.getElementById('groq-key-test-btn');
+      var orBtn = document.getElementById('openrouter-key-test-btn');
       var st = document.getElementById('ai-key-test-status');
       if (btn) {
         btn.innerHTML = (kt.state === 'testing' && kt.provider === 'gemini')
@@ -6450,6 +6600,11 @@
         gBtn.innerHTML = (kt.state === 'testing' && kt.provider === 'groq')
           ? icon('refreshCw', 13, 'color:#D97706;', 'animate-spin') + '<span>Verifying Groq...</span>'
           : icon('shieldCheck', 13, 'color:#D97706;') + '<span>Test Groq Key</span>';
+      }
+      if (orBtn) {
+        orBtn.innerHTML = (kt.state === 'testing' && kt.provider === 'openrouter')
+          ? icon('refreshCw', 13, 'color:#D97706;', 'animate-spin') + '<span>Verifying OpenRouter...</span>'
+          : icon('shieldCheck', 13, 'color:#D97706;') + '<span>Test OpenRouter Key</span>';
       }
       if (st) {
         if (kt.state === 'success') {
@@ -6475,19 +6630,25 @@
       try {
         state.aiShowKey = false;
         state.groqShowKey = false;
+        state.openRouterShowKey = false;
         state.aiKeyTest = { state: 'idle', message: '', provider: '' };
         var provSel = document.getElementById('ai-provider-select');
         var gInp = document.getElementById('groq-key-input');
+        var orInp = document.getElementById('openrouter-key-input');
+        var orModInp = document.getElementById('openrouter-model-input');
         var inp = document.getElementById('ai-key-input');
         var rmBtn = document.getElementById('ai-key-remove-btn');
         if (provSel) provSel.value = state.aiProvider || 'auto';
         if (gInp) gInp.value = state.groqApiKey || '';
+        if (orInp) orInp.value = state.openRouterApiKey || '';
+        if (orModInp) orModInp.value = state.openRouterModel || 'openrouter/free';
         if (inp) inp.value = state.aiApiKey || '';
-        if (rmBtn) rmBtn.classList.toggle('hidden', !state.aiApiKey && !state.groqApiKey);
+        if (rmBtn) rmBtn.classList.toggle('hidden', !state.aiApiKey && !state.groqApiKey && !state.openRouterApiKey);
         syncAiKeyVisUI();
         syncAiKeyTestUI();
         openModal('modal-ai-key');
         if (gInp && !state.groqApiKey) gInp.focus();
+        else if (orInp && !state.openRouterApiKey) orInp.focus();
         else if (inp) inp.focus();
       } catch (err) {
         closeModal('modal-ai-key');
@@ -7673,17 +7834,41 @@
       } else if (action === 'toggle-groq-key-vis') {
         state.groqShowKey = !state.groqShowKey;
         syncAiKeyVisUI();
+      } else if (action === 'toggle-openrouter-key-vis') {
+        state.openRouterShowKey = !state.openRouterShowKey;
+        syncAiKeyVisUI();
       } else if (action === 'remove-ai-key') {
         try {
           state.aiApiKey = '';
           state.groqApiKey = '';
+          state.openRouterApiKey = '';
           safeRemoveStorage('aura_gemini_api_key');
           safeRemoveStorage(STORAGE_KEYS.GROQ_API_KEY);
+          safeRemoveStorage('openrouter_api_key');
           renderAppContent();
           showToast('API keys cleared. Using curated catalog.');
         } finally {
           closeModal('modal-ai-key');
         }
+      } else if (action === 'test-openrouter-key') {
+        var orKeyInp = document.getElementById('openrouter-key-input');
+        var orModInp = document.getElementById('openrouter-model-input');
+        var testOrKey = orKeyInp ? (orKeyInp.value || '').trim() : '';
+        var testOrMod = (orModInp && (orModInp.value || '').trim()) || OPENROUTER_DEFAULT_MODEL;
+        if (!testOrKey) {
+          state.aiKeyTest = { state: 'error', provider: 'openrouter', message: 'Please enter an OpenRouter API key first.' };
+          syncAiKeyTestUI();
+          return;
+        }
+        state.aiKeyTest = { state: 'testing', provider: 'openrouter', message: 'Connecting to OpenRouter API...' };
+        syncAiKeyTestUI();
+        callOpenRouter(testOrKey, 'Reply with JSON array: [{"name":"Test","url":"https://openrouter.ai"}]', testOrMod).then(function (result) {
+          state.aiKeyTest = { state: 'success', provider: 'openrouter', message: 'OpenRouter connection successful! (Model: ' + result.modelUsed + ').' };
+          syncAiKeyTestUI();
+        }).catch(function (err) {
+          state.aiKeyTest = { state: 'error', provider: 'openrouter', message: (err && err.message) || 'OpenRouter connection failed.' };
+          syncAiKeyTestUI();
+        });
       } else if (action === 'test-groq-key') {
         var gKeyInp = document.getElementById('groq-key-input');
         var testGroqKey = gKeyInp ? (gKeyInp.value || '').trim() : '';
@@ -8215,23 +8400,38 @@
         try {
           var provEl = document.getElementById('ai-provider-select');
           var gEl = document.getElementById('groq-key-input');
+          var orEl = document.getElementById('openrouter-key-input');
+          var orModEl = document.getElementById('openrouter-model-input');
           var kEl = document.getElementById('ai-key-input');
-          var cleanProv = (provEl && ['auto', 'groq', 'gemini'].indexOf(provEl.value) !== -1) ? provEl.value : 'auto';
+          var validProvs = ['auto_or', 'auto', 'openrouter', 'groq', 'gemini'];
+          var cleanProv = (provEl && validProvs.indexOf(provEl.value) !== -1) ? provEl.value : 'auto';
           var cleanG = gEl ? (gEl.value || '').trim() : '';
+          var cleanOr = orEl ? (orEl.value || '').trim() : '';
+          var cleanOrMod = (orModEl && (orModEl.value || '').trim()) ? orModEl.value.trim() : OPENROUTER_DEFAULT_MODEL;
           var cleanK = kEl ? (kEl.value || '').trim() : '';
+
+          if (cleanOr && !state.openRouterApiKey && cleanProv === 'auto') {
+            cleanProv = 'auto_or';
+          }
 
           state.aiProvider = cleanProv;
           state.groqApiKey = cleanG;
+          state.openRouterApiKey = cleanOr;
+          state.openRouterModel = cleanOrMod;
           state.aiApiKey = cleanK;
+
           safeSetStorage(STORAGE_KEYS.AI_PROVIDER, cleanProv);
           if (cleanG) safeSetStorage(STORAGE_KEYS.GROQ_API_KEY, cleanG);
           else safeRemoveStorage(STORAGE_KEYS.GROQ_API_KEY);
+          if (cleanOr) safeSetStorage('openrouter_api_key', cleanOr);
+          else safeRemoveStorage('openrouter_api_key');
+          safeSetStorage('openrouter_model', cleanOrMod);
           if (cleanK) safeSetStorage('aura_gemini_api_key', cleanK);
           else safeRemoveStorage('aura_gemini_api_key');
 
           state.aiApiErrorBanner = null;
           renderAppContent();
-          showToast((cleanG || cleanK) ? '✅ AI provider settings & keys saved!' : 'Keys cleared. Using curated catalog.');
+          showToast((cleanG || cleanOr || cleanK) ? '✅ AI provider settings & keys saved!' : 'Keys cleared. Using curated catalog.');
         } catch (err) {
           showToast('Could not save API settings.');
         } finally {
@@ -8366,7 +8566,7 @@
           state.leadCategory = t.value;
         }
       } else if (t.id === 'ai-inline-provider-select') {
-        if (['auto', 'groq', 'gemini'].indexOf(t.value) !== -1) {
+        if (['auto_or', 'auto', 'openrouter', 'groq', 'gemini'].indexOf(t.value) !== -1) {
           state.aiProvider = t.value;
           safeSetStorage(STORAGE_KEYS.AI_PROVIDER, t.value);
           var modalProv = document.getElementById('ai-provider-select');
