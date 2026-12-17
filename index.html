@@ -1398,7 +1398,9 @@
       alertCircle: '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
       eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
       eyeOff: '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/>',
-      info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>'
+      info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+      chevronDown: '<path d="m6 9 6 6 6-6"/>',
+      chevronUp: '<path d="m18 15-6-6-6 6"/>'
     };
 
     function icon(name, size, styleAttr, extraClass) {
@@ -1553,8 +1555,21 @@
       GOOGLE_PLACES_KEY: 'aura_google_places_api_key'
     };
 
-    var CRM_STATUSES = ['New Lead', 'Contacted', 'Follow-Up Due', 'Proposal Sent', 'Won / Closed'];
-    var CRM_SOURCES = ['Facebook', 'Local Event', 'Website', 'Referral', 'Cold Outreach', 'OpenStreetMap', 'Other'];
+    var CRM_STATUSES = ['New', 'Contacted', 'Replied', 'Won/Closed'];
+    var CRM_SOURCES = ['Reddit', 'LinkedIn', 'X / Twitter', 'Hacker News', 'Google Search', 'Facebook', 'Local Event', 'Website', 'Referral', 'Cold Outreach', 'OpenStreetMap', 'Other'];
+    var INTENT_OFFERS = [
+      'MVP Package / Rapid MVP Trial Sprint',
+      'Custom Web/Android App',
+      'AI Automation',
+      'Small Business Website'
+    ];
+    var INTENT_AUDIENCES = [
+      'Global Startups',
+      'Kerala / India Small Firms',
+      'Remote Agencies',
+      'SaaS & Solo Founders',
+      'Local Service Businesses'
+    ];
 
     var DEFAULT_CRM_SCRIPTS = [
       {
@@ -1593,7 +1608,7 @@
           id: 'crm-101',
           contactName: 'Priya Nair',
           businessNiche: 'Malabar Roast Co. (Specialty Coffee)',
-          status: 'Follow-Up Due',
+          status: 'Contacted',
           source: 'Local Event',
           contactChannel: 'priya@malabarroast.in',
           painPoint: 'Needs mobile wholesale order form & repeat subscription tracker',
@@ -1617,7 +1632,7 @@
           id: 'crm-103',
           contactName: 'Elena Vance',
           businessNiche: 'Studio Terracotta (Ceramics & Art Prints)',
-          status: 'Proposal Sent',
+          status: 'Replied',
           source: 'Referral',
           contactChannel: 'elena@studioterracotta.com',
           painPoint: 'Wants custom print catalog + automated commission inquiry intake',
@@ -1629,7 +1644,7 @@
           id: 'crm-104',
           contactName: 'Rohan Kulkarni',
           businessNiche: 'PulseFit Training Studio (Fitness)',
-          status: 'New Lead',
+          status: 'New',
           source: 'Website',
           contactChannel: 'rohan@pulsefit.co',
           painPoint: 'Manual trial signups in spreadsheets; needs member onboarding flow',
@@ -1641,7 +1656,7 @@
           id: 'crm-105',
           contactName: 'Maya Thomas',
           businessNiche: 'GreenLeaf Organics (Local Grocery)',
-          status: 'Won / Closed',
+          status: 'Won/Closed',
           source: 'Referral',
           contactChannel: '+91 94471 88990',
           painPoint: 'Weekly produce box ordering & neighborhood pickup list',
@@ -2281,18 +2296,35 @@
       });
     }
 
+    function mapLegacyCrmStatus(rawStatus) {
+      var s = String(rawStatus || '').trim();
+      if (CRM_STATUSES.indexOf(s) !== -1) return s;
+      if (s === 'New Lead') return 'New';
+      if (s === 'Follow-Up Due') return 'Contacted';
+      if (s === 'Proposal Sent') return 'Replied';
+      if (s === 'Won / Closed') return 'Won/Closed';
+      return 'New';
+    }
+
     function normalizeCrmLead(raw) {
       var item = (raw && typeof raw === 'object') ? raw : {};
-      var validStatus = CRM_STATUSES.indexOf(item.status) !== -1 ? item.status : 'New Lead';
+      var validStatus = mapLegacyCrmStatus(item.status);
       var validSource = CRM_SOURCES.indexOf(item.source) !== -1 ? item.source : ((item.source && String(item.source).trim()) || 'Website');
+      var parsedScore = (item.fitScore !== undefined && item.fitScore !== null && item.fitScore !== '' && isFinite(Number(item.fitScore)))
+        ? Math.min(10, Math.max(1, Math.round(Number(item.fitScore))))
+        : null;
       return {
         id: item.id || ('crm-' + Date.now() + '-' + Math.floor(Math.random() * 1000)),
         contactName: String(item.contactName || 'Unknown Contact').trim(),
         businessNiche: String(item.businessNiche || '').trim(),
         status: validStatus,
         source: validSource,
+        sourceUrl: String(item.sourceUrl || '').trim(),
         contactChannel: String(item.contactChannel || '').trim(),
         painPoint: String(item.painPoint || '').trim(),
+        fitScore: parsedScore,
+        whatsappPitch: String(item.whatsappPitch || item.pitch || '').trim(),
+        emailPitch: String(item.emailPitch || '').trim(),
         nextFollowUpDate: String(item.nextFollowUpDate || '').trim(),
         notes: String(item.notes || '').trim(),
         createdAt: item.createdAt || new Date().toISOString()
@@ -2315,7 +2347,7 @@
     }
 
     function getFollowUpInfo(dateStr, status) {
-      if (!dateStr || status === 'Won / Closed') {
+      if (!dateStr || status === 'Won/Closed' || status === 'Won / Closed') {
         return { state: 'none', label: '', daysDiff: null };
       }
       var todayKey = getTodayDateKey();
@@ -2514,7 +2546,7 @@
         // Lead Scraper & Solo-Founder CRM
         crmLeads: (function () {
           var savedCrm = loadJson(STORAGE_KEYS.CRM_LEADS, null);
-          return Array.isArray(savedCrm) ? savedCrm.map(normalizeCrmLead) : getDefaultCrmLeads();
+          return (Array.isArray(savedCrm) ? savedCrm : getDefaultCrmLeads()).map(normalizeCrmLead);
         })(),
         crmScripts: normalizeCrmScripts(loadJson(STORAGE_KEYS.CRM_SCRIPTS, null)),
         crmViewMode: 'board', // 'board' | 'list'
@@ -2524,10 +2556,24 @@
         crmModalEditingId: null,
         crmScriptsLeadId: '',
         crmActiveScriptId: 'cold-intro',
-        leadsSubTab: 'crm', // 'osm' | 'crm'
+        leadsSubTab: 'intent', // 'intent' | 'analyze' | 'crm'
         crmSavedOsmIds: {},
         googlePlacesApiKey: safeGetStorage(STORAGE_KEYS.GOOGLE_PLACES_KEY, ''),
         showGooglePlacesConfig: false,
+        intentOffer: 'MVP Package / Rapid MVP Trial Sprint',
+        intentAudience: 'Global Startups',
+        intentKeywords: '',
+        intentLinks: [],
+        intentLoading: false,
+        intentMeta: { source: '', modelUsed: '' },
+        intentError: null,
+        intentShowOsm: false,
+        pitchInputText: '',
+        pitchSourceUrl: '',
+        pitchLoading: false,
+        pitchAnalysis: null,
+        pitchMeta: { source: '', modelUsed: '' },
+        pitchError: null,
         leadCity: 'Thiruvananthapuram, Kerala',
         leadCategory: 'Restaurants',
         leadCustomCategory: '',
@@ -2734,7 +2780,7 @@
               '<button type="button" data-action="switch-tab" data-tab="lead-scraper" class="nav-tab-btn ' + (state.activeTab === 'lead-scraper' ? 'active-amber' : '') + '">' +
                 icon('target', 16, state.activeTab === 'lead-scraper' ? 'color:#020617;' : 'color:#E11D48;') +
                 '<span>Find Clients &amp; Leads</span>' +
-                '<span class="nav-badge" style="text-transform:uppercase;' + (dueFollowUps > 0 ? 'background:#FFE4E6;color:#BE123C;border:1px solid #FDA4AF;' : (state.activeTab === 'lead-scraper' ? 'background:#D97706;color:#FFFFFF;' : 'background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;')) + '">' + (dueFollowUps > 0 ? (dueFollowUps + ' Due') : (state.crmLeads.length + ' CRM')) + '</span>' +
+                '<span class="nav-badge" style="text-transform:uppercase;' + (dueFollowUps > 0 ? 'background:#FFE4E6;color:#BE123C;border:1px solid #FDA4AF;' : (state.activeTab === 'lead-scraper' ? 'background:#D97706;color:#FFFFFF;' : 'background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;')) + '">' + (state.crmLeads.length === 0 ? '0 Leads' : (dueFollowUps > 0 ? (dueFollowUps + ' Due') : (state.crmLeads.length + ' Leads'))) + '</span>' +
               '</button>' +
 
               '<button type="button" data-action="switch-tab" data-tab="ai-discovery" class="nav-tab-btn ' + (state.activeTab === 'ai-discovery' ? 'active-amber' : '') + '">' +
@@ -4315,11 +4361,10 @@
     }
 
     var CRM_STATUS_META = {
-      'New Lead': { bg: '#FEF3C7', color: '#92400E', border: '#FCD34D', colAccent: '#F59E0B' },
+      'New': { bg: '#FEF3C7', color: '#92400E', border: '#FCD34D', colAccent: '#F59E0B' },
       'Contacted': { bg: '#EFF6FF', color: '#1D4ED8', border: '#BFDBFE', colAccent: '#3B82F6' },
-      'Follow-Up Due': { bg: '#FFE4E6', color: '#BE123C', border: '#FDA4AF', colAccent: '#E11D48' },
-      'Proposal Sent': { bg: '#F3E8FF', color: '#6D28D9', border: '#DDD6FE', colAccent: '#8B5CF6' },
-      'Won / Closed': { bg: '#D1FAE5', color: '#065F46', border: '#A7F3D0', colAccent: '#10B981' }
+      'Replied': { bg: '#F3E8FF', color: '#6D28D9', border: '#DDD6FE', colAccent: '#8B5CF6' },
+      'Won/Closed': { bg: '#D1FAE5', color: '#065F46', border: '#A7F3D0', colAccent: '#10B981' }
     };
 
     function getFilteredCrmLeads() {
@@ -4337,7 +4382,7 @@
         }
         if (srcFilter !== 'all' && lead.source !== srcFilter) return false;
         if (q) {
-          var hay = (lead.contactName + ' ' + lead.businessNiche + ' ' + lead.source + ' ' + lead.painPoint + ' ' + lead.notes + ' ' + lead.contactChannel).toLowerCase();
+          var hay = (lead.contactName + ' ' + lead.businessNiche + ' ' + lead.source + ' ' + lead.painPoint + ' ' + lead.notes + ' ' + lead.contactChannel + ' ' + (lead.sourceUrl || '')).toLowerCase();
           if (hay.indexOf(q) === -1) return false;
         }
         return true;
@@ -4345,9 +4390,22 @@
     }
 
     function renderCrmStatusOptions(selectedStatus) {
+      var normalized = mapLegacyCrmStatus(selectedStatus);
       return CRM_STATUSES.map(function (st) {
-        return '<option value="' + escapeHtml(st) + '" ' + (st === selectedStatus ? 'selected' : '') + '>' + escapeHtml(st) + '</option>';
+        return '<option value="' + escapeHtml(st) + '" ' + (st === normalized ? 'selected' : '') + '>' + escapeHtml(st) + '</option>';
       }).join('');
+    }
+
+    function getLeadPitchTextForCopy(lead) {
+      if (!lead) return '';
+      if (lead.whatsappPitch && lead.emailPitch) {
+        return 'WhatsApp / DM Pitch:\n' + lead.whatsappPitch + '\n\nEmail Pitch:\n' + lead.emailPitch;
+      }
+      if (lead.whatsappPitch) return lead.whatsappPitch;
+      if (lead.emailPitch) return lead.emailPitch;
+      var namePart = lead.contactName && lead.contactName !== 'Unknown Contact' ? lead.contactName : 'there';
+      var needPart = lead.painPoint || ('shipping your ' + (lead.businessNiche || 'MVP/web product'));
+      return 'Hi ' + namePart + ',\n\nI saw your post regarding ' + needPart + '.\n\nAt Anandovsky Studio (anandovsky.com), we help founders launch lean MVPs, web/Android apps, and AI workflows through a focused Rapid MVP Trial Sprint—so you see working progress fast without agency bloat.\n\nOpen to a quick chat or 1-page sprint outline this week?\n\n— Anandovsky Studio (anandovsky.com)';
     }
 
     function renderCrmFollowUpBadgeHtml(lead) {
@@ -4367,11 +4425,15 @@
     function renderCrmLeadCardHtml(lead) {
       var fInfo = getFollowUpInfo(lead.nextFollowUpDate, lead.status);
       var cardExtra = fInfo.state === 'overdue' ? ' followup-overdue' : (fInfo.state === 'today' ? ' followup-today' : '');
+      var hasScore = lead.fitScore !== null && lead.fitScore !== undefined;
       return '<div class="crm-card' + cardExtra + '" data-crm-id="' + escapeHtml(lead.id) + '">' +
         '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px;">' +
           '<div style="min-width:0;flex:1;">' +
-            '<div style="font-weight:800;font-size:13px;color:#0F172A;line-height:1.25;">' + escapeHtml(lead.contactName) + '</div>' +
-            '<div style="font-size:11px;font-weight:600;color:#78350F;margin-top:2px;">' + escapeHtml(lead.businessNiche || 'Solo Prospect') + '</div>' +
+            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+              '<div style="font-weight:800;font-size:13px;color:#0F172A;line-height:1.25;">' + escapeHtml(lead.contactName) + '</div>' +
+              (hasScore ? '<span style="padding:1px 6px;border-radius:9999px;font-size:10px;font-weight:800;background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;">Fit ' + lead.fitScore + '/10</span>' : '') +
+            '</div>' +
+            '<div style="font-size:11px;font-weight:600;color:#78350F;margin-top:2px;">' + escapeHtml(lead.businessNiche || 'MVP Prospect') + '</div>' +
           '</div>' +
           '<span class="crm-source-badge">' + escapeHtml(lead.source) + '</span>' +
         '</div>' +
@@ -4384,16 +4446,18 @@
         (lead.notes
           ? '<div class="line-clamp-2" style="font-size:11px;color:#64748B;line-height:1.4;">' + escapeHtml(lead.notes) + '</div>'
           : '') +
-        (lead.contactChannel
-          ? '<div class="font-mono truncate" style="font-size:10px;color:#475569;">' + escapeHtml(lead.contactChannel) + '</div>'
-          : '') +
-        '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:6px;border-top:1px solid #FEF3C7;margin-top:2px;">' +
-          '<select data-action="crm-set-status" data-id="' + escapeHtml(lead.id) + '" aria-label="Change pipeline stage" style="font-size:11px;font-weight:700;padding:3px 6px;border-radius:6px;border:1px solid #FDE68A;background:#FFFBEB;color:#78350F;max-width:120px;">' +
+        (lead.sourceUrl
+          ? '<div class="truncate" style="font-size:10px;"><a href="' + escapeHtml(lead.sourceUrl) + '" target="_blank" rel="noopener noreferrer" style="color:#B45309;font-weight:600;text-decoration:underline;display:inline-flex;align-items:center;gap:3px;">' + icon('externalLink', 10) + '<span class="truncate">' + escapeHtml(lead.sourceUrl) + '</span></a></div>'
+          : (lead.contactChannel
+              ? '<div class="font-mono truncate" style="font-size:10px;color:#475569;">' + escapeHtml(lead.contactChannel) + '</div>'
+              : '')) +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:6px;border-top:1px solid #FEF3C7;margin-top:2px;flex-wrap:wrap;">' +
+          '<select data-action="crm-set-status" data-id="' + escapeHtml(lead.id) + '" aria-label="Change pipeline stage" style="font-size:11px;font-weight:700;padding:3px 6px;border-radius:6px;border:1px solid #FDE68A;background:#FFFBEB;color:#78350F;max-width:112px;">' +
             renderCrmStatusOptions(lead.status) +
           '</select>' +
           '<div style="display:inline-flex;align-items:center;gap:4px;">' +
-            '<button type="button" data-action="open-crm-scripts" data-id="' + escapeHtml(lead.id) + '" class="btn-soft" style="padding:4px 8px;border-radius:7px;font-size:11px;font-weight:700;display:inline-flex;align-items:center;gap:4px;" title="Open Pitch & Follow-Up Scripts">' +
-              icon('fileText', 12) + '<span>Scripts</span>' +
+            '<button type="button" data-action="copy-crm-pitch" data-id="' + escapeHtml(lead.id) + '" class="btn-soft" style="padding:4px 8px;border-radius:7px;font-size:11px;font-weight:700;display:inline-flex;align-items:center;gap:4px;" title="Copy pitch for this lead">' +
+              icon('copy', 11) + '<span>Copy Pitch</span>' +
             '</button>' +
             '<button type="button" data-action="edit-crm-lead" data-id="' + escapeHtml(lead.id) + '" class="icon-btn" title="Edit lead">' + icon('edit2', 13) + '</button>' +
             '<button type="button" data-action="delete-crm-lead" data-id="' + escapeHtml(lead.id) + '" class="icon-btn danger" title="Delete lead">' + icon('trash2', 13) + '</button>' +
@@ -4411,26 +4475,34 @@
         host.innerHTML =
           '<div class="white-card" style="padding:40px 20px;text-align:center;">' +
             '<div style="margin-bottom:8px;">' + icon('target', 32, 'color:#F59E0B;') + '</div>' +
-            '<p style="margin:0;font-weight:700;color:#451A03;font-size:14px;">No CRM leads match your active filters</p>' +
-            '<p style="margin:6px auto 14px;font-size:12px;color:#78350F;">Add a new prospect or clear your status/source search filters.</p>' +
-            '<button type="button" data-action="open-crm-add" class="btn btn-amber">' + icon('plus', 14) + '<span>Add CRM Lead</span></button>' +
+            '<p style="margin:0;font-weight:700;color:#451A03;font-size:14px;">No leads in your pipeline yet</p>' +
+            '<p style="margin:6px auto 14px;font-size:12px;color:#78350F;max-width:420px;">Find real MVP inquiries in <strong>MVP &amp; Intent Finder</strong>, draft a tailored pitch in <strong>Analyze &amp; Draft Pitch</strong>, or add a lead manually.</p>' +
+            '<div style="display:inline-flex;gap:8px;flex-wrap:wrap;justify-content:center;">' +
+              '<button type="button" data-action="leads-subtab" data-subtab="intent" class="btn btn-amber">' + icon('search', 14) + '<span>Open MVP &amp; Intent Finder</span></button>' +
+              '<button type="button" data-action="open-crm-add" class="btn btn-soft">' + icon('plus', 14) + '<span>Add Lead Manually</span></button>' +
+            '</div>' +
           '</div>';
         return;
       }
 
       if (state.crmViewMode === 'list') {
         var rowsHtml = filtered.map(function (lead) {
-          var meta = CRM_STATUS_META[lead.status] || CRM_STATUS_META['New Lead'];
+          var meta = CRM_STATUS_META[lead.status] || CRM_STATUS_META['New'];
           var fInfo = getFollowUpInfo(lead.nextFollowUpDate, lead.status);
           var rowBg = fInfo.state === 'overdue' ? 'background:#FFF5F6;' : (fInfo.state === 'today' ? 'background:#FFFBEB;' : '');
           return '<tr style="' + rowBg + '">' +
             '<td>' +
-              '<div style="font-weight:800;color:#0F172A;">' + escapeHtml(lead.contactName) + '</div>' +
+              '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                '<span style="font-weight:800;color:#0F172A;">' + escapeHtml(lead.contactName) + '</span>' +
+                ((lead.fitScore !== null && lead.fitScore !== undefined) ? '<span style="padding:1px 6px;border-radius:9999px;font-size:10px;font-weight:800;background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;">Fit ' + lead.fitScore + '/10</span>' : '') +
+              '</div>' +
               '<div style="font-size:11px;font-weight:600;color:#78350F;margin-top:2px;">' + escapeHtml(lead.businessNiche) + '</div>' +
             '</td>' +
             '<td>' +
               '<span class="crm-source-badge">' + escapeHtml(lead.source) + '</span>' +
-              (lead.contactChannel ? '<div class="font-mono" style="font-size:11px;color:#475569;margin-top:4px;">' + escapeHtml(lead.contactChannel) + '</div>' : '') +
+              (lead.sourceUrl
+                ? '<div class="truncate" style="max-width:170px;margin-top:4px;"><a href="' + escapeHtml(lead.sourceUrl) + '" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:#B45309;text-decoration:underline;">Source Link ↗</a></div>'
+                : (lead.contactChannel ? '<div class="font-mono" style="font-size:11px;color:#475569;margin-top:4px;">' + escapeHtml(lead.contactChannel) + '</div>' : '')) +
             '</td>' +
             '<td style="max-width:260px;">' +
               (lead.painPoint ? '<div style="font-size:12px;color:#1E293B;font-weight:600;">' + escapeHtml(lead.painPoint) + '</div>' : '<span style="color:#94A3B8;font-size:11px;">—</span>') +
@@ -4446,7 +4518,8 @@
             '</td>' +
             '<td style="text-align:right;white-space:nowrap;">' +
               '<div style="display:inline-flex;align-items:center;gap:6px;">' +
-                '<button type="button" data-action="open-crm-scripts" data-id="' + escapeHtml(lead.id) + '" class="btn btn-soft" style="padding:5px 10px;font-size:11px;">' + icon('fileText', 12) + '<span>Scripts</span></button>' +
+                '<button type="button" data-action="copy-crm-pitch" data-id="' + escapeHtml(lead.id) + '" class="btn btn-soft" style="padding:5px 10px;font-size:11px;">' + icon('copy', 12) + '<span>Copy Pitch</span></button>' +
+                '<button type="button" data-action="open-crm-scripts" data-id="' + escapeHtml(lead.id) + '" class="icon-btn" title="Outreach Script Templates">' + icon('fileText', 14) + '</button>' +
                 '<button type="button" data-action="edit-crm-lead" data-id="' + escapeHtml(lead.id) + '" class="icon-btn" title="Edit CRM lead">' + icon('edit2', 14) + '</button>' +
                 '<button type="button" data-action="delete-crm-lead" data-id="' + escapeHtml(lead.id) + '" class="icon-btn danger" title="Delete CRM lead">' + icon('trash2', 14) + '</button>' +
               '</div>' +
@@ -4456,7 +4529,7 @@
 
         host.innerHTML =
           '<div class="table-wrap"><div class="table-scroll"><table class="leads-table">' +
-            '<thead><tr><th>Contact &amp; Business</th><th>Source &amp; Channel</th><th>Pain Point &amp; Notes</th><th>Next Follow-Up</th><th>Pipeline Stage</th><th style="text-align:right;">Outreach &amp; Edit</th></tr></thead>' +
+            '<thead><tr><th>Contact &amp; Business</th><th>Source &amp; Link</th><th>Pain Point &amp; Notes</th><th>Next Follow-Up</th><th>Pipeline Stage</th><th style="text-align:right;">Pitch &amp; Actions</th></tr></thead>' +
             '<tbody>' + rowsHtml + '</tbody>' +
           '</table></div></div>';
         return;
@@ -4466,8 +4539,8 @@
         ? [state.crmStatusFilter]
         : CRM_STATUSES;
 
-      host.innerHTML = '<div class="crm-board-grid">' + activeStatuses.map(function (status) {
-        var meta = CRM_STATUS_META[status] || CRM_STATUS_META['New Lead'];
+      host.innerHTML = '<div class="crm-board-grid" style="grid-template-columns:repeat(auto-fit,minmax(230px,1fr));">' + activeStatuses.map(function (status) {
+        var meta = CRM_STATUS_META[status] || CRM_STATUS_META['New'];
         var colLeads = filtered.filter(function (l) { return l.status === status; });
         var cardsHtml = colLeads.length > 0
           ? colLeads.map(renderCrmLeadCardHtml).join('')
@@ -4486,18 +4559,554 @@
       }).join('') + '</div>';
     }
 
+    function extractAiMessageText(provider, data) {
+      if (!data) return '';
+      if (provider === 'groq' || provider === 'openrouter') {
+        return (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
+      }
+      var cand = data.candidates && data.candidates[0];
+      var parts = cand && cand.content && cand.content.parts;
+      return (parts || []).map(function (p) { return p.text || ''; }).join('\n');
+    }
+
+    async function callLeadAiWithFallback(promptText, systemPrompt) {
+      var groqKey = (state.groqApiKey || '').trim();
+      var orKey = (state.openRouterApiKey || '').trim();
+      var orModel = (state.openRouterModel || '').trim() || OPENROUTER_DEFAULT_MODEL;
+      var geminiKey = (state.aiApiKey || '').trim();
+      var fullPrompt = systemPrompt ? (systemPrompt + '\n\n' + promptText) : promptText;
+      var errors = [];
+
+      if (groqKey) {
+        try {
+          var gRes = await callGroqWithFallback(groqKey, promptText, systemPrompt);
+          return { text: extractAiMessageText('groq', gRes.data), provider: 'groq', modelUsed: gRes.modelUsed };
+        } catch (err) {
+          errors.push('Groq failed: ' + (err.message || err));
+        }
+      } else {
+        errors.push('No Groq API key saved');
+      }
+
+      if (orKey) {
+        try {
+          var orRes = await callOpenRouter(orKey, promptText, orModel, systemPrompt);
+          return { text: extractAiMessageText('openrouter', orRes.data), provider: 'openrouter', modelUsed: orRes.modelUsed || orModel };
+        } catch (err2) {
+          errors.push('OpenRouter failed: ' + (err2.message || err2));
+        }
+      } else {
+        errors.push('No OpenRouter API key saved');
+      }
+
+      if (geminiKey) {
+        try {
+          var gemRes = await callGeminiWithFallback(geminiKey, fullPrompt);
+          return { text: extractAiMessageText('gemini', gemRes.data), provider: 'gemini', modelUsed: gemRes.modelUsed || GEMINI_PRIMARY_MODEL };
+        } catch (err3) {
+          errors.push('Gemini failed: ' + (err3.message || err3));
+        }
+      }
+
+      throw new Error(errors.join(' • '));
+    }
+
+    function stripAiJsonFences(raw) {
+      return String(raw || '')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/```\s*$/g, '')
+        .trim();
+    }
+
+    function normalizeIntentPlatform(rawPlat) {
+      var s = String(rawPlat || '').toLowerCase();
+      if (s.indexOf('reddit') !== -1) return 'Reddit';
+      if (s.indexOf('linkedin') !== -1) return 'LinkedIn';
+      if (s.indexOf('twitter') !== -1 || s === 'x' || s.indexOf('x/') !== -1 || s.indexOf('x /') !== -1) return 'X / Twitter';
+      if (s.indexOf('hacker') !== -1 || s === 'hn' || s.indexOf('algolia') !== -1) return 'Hacker News';
+      return 'Google';
+    }
+
+    function buildIntentSearchUrl(platform, query) {
+      var plat = normalizeIntentPlatform(platform);
+      var q = String(query || '').trim();
+      var enc = encodeURIComponent(q);
+      if (plat === 'Reddit') return 'https://www.reddit.com/search/?q=' + enc + '&sort=new';
+      if (plat === 'LinkedIn') return 'https://www.linkedin.com/search/results/content/?keywords=' + enc + '&sortBy=%22date_posted%22';
+      if (plat === 'X / Twitter') return 'https://x.com/search?q=' + enc + '&f=live';
+      if (plat === 'Hacker News') return 'https://hn.algolia.com/?q=' + enc;
+      return 'https://www.google.com/search?q=' + enc;
+    }
+
+    function buildFallbackIntentLinks(offer, audience, keywords) {
+      var cleanOffer = offer || 'MVP Package / Rapid MVP Trial Sprint';
+      var cleanAud = audience || 'Global Startups';
+      var extra = (keywords || '').trim();
+      var offerShort = cleanOffer.indexOf('Android') !== -1 ? 'web or mobile app developer'
+        : (cleanOffer.indexOf('Automation') !== -1 ? 'AI automation workflow developer'
+        : (cleanOffer.indexOf('Small Business') !== -1 ? 'business website redesign developer'
+        : 'MVP developer freelance sprint'));
+      var geoTerm = cleanAud.indexOf('Kerala') !== -1 || cleanAud.indexOf('India') !== -1 ? 'India OR Kerala'
+        : (cleanAud.indexOf('Agenc') !== -1 ? 'agency partner white-label' : 'startup founder');
+      var kwSuffix = extra ? (' ' + extra) : '';
+
+      var seeds = [
+        {
+          platform: 'Reddit',
+          title: 'Reddit: Founders actively hiring for an MVP / prototype',
+          query: '("looking for a developer" OR "need an MVP" OR "hire freelance") ("MVP" OR "prototype" OR "' + offerShort + '")' + kwSuffix,
+          reason: 'Direct high-intent threads in r/SaaS, r/startups, and r/forhire.'
+        },
+        {
+          platform: 'Google',
+          title: 'Google X-Ray: Recent Reddit requests needing an MVP sprint',
+          query: 'site:reddit.com ("need an MVP" OR "looking for developer" OR "build my app") ' + (extra || '"founder" OR "startup"'),
+          reason: 'Finds fresh founder posts asking for scoped builds or developers.'
+        },
+        {
+          platform: 'LinkedIn',
+          title: 'LinkedIn Posts: Decision-makers asking for recommendations',
+          query: '"looking for" ("MVP developer" OR "freelance developer" OR "' + offerShort + '") ' + (extra || geoTerm),
+          reason: 'Surfaces founder and ops posts requesting warm referrals right now.'
+        },
+        {
+          platform: 'X / Twitter',
+          title: 'X / Twitter Live: Builders looking for dev help',
+          query: '("looking for a dev" OR "need an MVP" OR "anyone recommend a developer") ' + (extra || 'startup OR saas'),
+          reason: 'Real-time conversations where a quick DM reply gets read first.'
+        },
+        {
+          platform: 'Hacker News',
+          title: 'Hacker News: MVP / Freelancer / Prototype discussions',
+          query: 'seeking ' + (extra || offerShort) + ' MVP prototype',
+          reason: 'Technical founders discussing early builds and freelance sprints.'
+        },
+        {
+          platform: 'Google',
+          title: 'Google X-Ray: Indie & founder communities seeking app builds',
+          query: '(site:indiehackers.com OR site:news.ycombinator.com) ("build my MVP" OR "looking for developer" OR "technical help")' + kwSuffix,
+          reason: 'Surfaces non-technical founders looking for an execution partner.'
+        },
+        {
+          platform: 'Reddit',
+          title: 'Reddit (' + cleanAud + '): Businesses needing web/automation help',
+          query: '("website" OR "web app" OR "automation") ("looking for recommendations" OR "budget" OR "quote") ' + (extra || geoTerm),
+          reason: 'Great fit for pitching Anandovsky Studio’s Rapid MVP Trial Sprint.'
+        }
+      ];
+
+      return seeds.map(function (item, idx) {
+        return {
+          id: 'intent-' + Date.now() + '-' + idx,
+          platform: item.platform,
+          title: item.title,
+          query: item.query,
+          url: buildIntentSearchUrl(item.platform, item.query),
+          reason: item.reason
+        };
+      });
+    }
+
+    async function runIntentFinder() {
+      var offer = state.intentOffer || INTENT_OFFERS[0];
+      var audience = (state.intentAudience || 'Global Startups').trim();
+      var keywords = (state.intentKeywords || '').trim();
+
+      state.intentLoading = true;
+      state.intentError = null;
+      renderAppContent();
+
+      var sysPrompt = 'You are a B2B client acquisition strategist for Anandovsky Studio (anandovsky.com), specializing in Rapid MVP Trial Sprints, custom web/Android apps, AI automations, and small business websites. Return ONLY a valid JSON array of 7 search objects (6 to 8 items), zero markdown or extra commentary.';
+      var userPrompt =
+        'Generate 7 live high-intent search queries to find people actively asking for a developer, MVP, app, or automation right now.\n' +
+        'Target Offer: ' + offer + '\n' +
+        'Target Region / Audience: ' + audience + '\n' +
+        (keywords ? ('Optional Custom Keywords: ' + keywords + '\n') : '') +
+        'Include a mix of platforms strictly from: ["Google", "Reddit", "LinkedIn", "X / Twitter", "Hacker News"].\n' +
+        'Each item in the JSON array MUST have exact keys:\n' +
+        '- "platform": one of "Google", "Reddit", "LinkedIn", "X / Twitter", "Hacker News"\n' +
+        '- "title": short descriptive label (e.g., "Reddit: Non-technical founders seeking MVP developer")\n' +
+        '- "query": ready-to-run search query string with Boolean operators/phrases suited to that platform (plain unencoded string)\n' +
+        '- "reason": 1 short sentence why this search surfaces buyers ready for Anandovsky Studio MVP package.';
+
+      try {
+        var aiRes = await callLeadAiWithFallback(userPrompt, sysPrompt);
+        var cleaned = stripAiJsonFences(aiRes.text);
+        var parsed = null;
+        try {
+          parsed = JSON.parse(cleaned);
+        } catch (e) {
+          var sIdx = cleaned.indexOf('[');
+          var eIdx = cleaned.lastIndexOf(']');
+          if (sIdx !== -1 && eIdx > sIdx) parsed = JSON.parse(cleaned.slice(sIdx, eIdx + 1));
+        }
+
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          var formatted = parsed.slice(0, 8).map(function (row, idx) {
+            var plat = normalizeIntentPlatform(row && row.platform);
+            var q = String((row && row.query) || '').trim() || ('looking for developer ' + offer + ' ' + audience);
+            return {
+              id: 'intent-' + Date.now() + '-' + idx,
+              platform: plat,
+              title: String((row && row.title) || (plat + ' Intent Search')).trim(),
+              query: q,
+              url: buildIntentSearchUrl(plat, q),
+              reason: String((row && row.reason) || 'Surfaces active buyer requests matching your offer.').trim()
+            };
+          });
+          while (formatted.length < 6) {
+            var extraSeeds = buildFallbackIntentLinks(offer, audience, keywords);
+            formatted.push(extraSeeds[formatted.length % extraSeeds.length]);
+          }
+          state.intentLinks = formatted;
+          state.intentMeta = { source: aiRes.provider, modelUsed: aiRes.modelUsed };
+          showToast('Generated ' + formatted.length + ' live search links via ' + (aiRes.provider === 'groq' ? 'Groq' : aiRes.provider === 'openrouter' ? 'OpenRouter' : 'Gemini') + '!');
+        } else {
+          throw new Error('Model did not return a valid link array.');
+        }
+      } catch (err) {
+        state.intentLinks = buildFallbackIntentLinks(offer, audience, keywords);
+        state.intentMeta = { source: 'fallback', modelUsed: 'Smart Query Builder' };
+        state.intentError = (err && err.message ? err.message + '. ' : '') + 'Generated curated Boolean search links locally.';
+      } finally {
+        state.intentLoading = false;
+        renderAppContent();
+      }
+    }
+
+    function buildHeuristicPitchAnalysis(rawText, sourceUrl) {
+      var clean = String(rawText || '').trim();
+      var lower = clean.toLowerCase();
+      var firstLine = clean.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean)[0] || 'Founder Inquiry';
+      var titleGuess = firstLine.length > 52 ? (firstLine.slice(0, 49) + '...') : firstLine;
+
+      var matchedOffer = 'MVP Package / Rapid MVP Trial Sprint';
+      var score = 7;
+      if (lower.indexOf('mvp') !== -1 || lower.indexOf('prototype') !== -1 || lower.indexOf('saas') !== -1 || lower.indexOf('launch') !== -1) score += 2;
+      if (lower.indexOf('automation') !== -1 || lower.indexOf('ai') !== -1 || lower.indexOf('workflow') !== -1) matchedOffer = 'AI Automation & Rapid MVP';
+      if (lower.indexOf('android') !== -1 || lower.indexOf('mobile') !== -1 || lower.indexOf('app') !== -1) matchedOffer = 'Custom Web/Android App Sprint';
+      if (lower.indexOf('wordpress') !== -1 || lower.indexOf('cheap') !== -1 || lower.indexOf('free work') !== -1 || lower.indexOf('equity only') !== -1) score -= 2;
+      if (lower.indexOf('budget') !== -1 || lower.indexOf('asap') !== -1 || lower.indexOf('freelance') !== -1 || lower.indexOf('hire') !== -1) score += 1;
+      score = Math.min(10, Math.max(1, score));
+
+      var sourceGuess = 'Website';
+      if (sourceUrl) {
+        var u = sourceUrl.toLowerCase();
+        if (u.indexOf('reddit.com') !== -1) sourceGuess = 'Reddit';
+        else if (u.indexOf('linkedin.com') !== -1) sourceGuess = 'LinkedIn';
+        else if (u.indexOf('x.com') !== -1 || u.indexOf('twitter.com') !== -1) sourceGuess = 'X / Twitter';
+        else if (u.indexOf('ycombinator.com') !== -1) sourceGuess = 'Hacker News';
+      }
+
+      var needText = 'Needs a fast, reliable technical execution partner for: ' + (titleGuess || 'shipping a lean product quickly');
+      var dmPitch = 'Hey — saw your note about ' + (titleGuess.length > 42 ? titleGuess.slice(0, 42) + '...' : titleGuess) + '. Rather than locking into a slow agency retainer, we run a Rapid MVP Trial Sprint at Anandovsky Studio (anandovsky.com) so you see working software fast with clear fixed scope. Happy to map out a quick sprint plan if useful!';
+      var emailPitch = 'Subject: Quick idea for your ' + matchedOffer + '\n\nHi there,\n\nI read your post carefully and noticed you are looking to move fast without over-engineering.\n\nAt Anandovsky Studio (anandovsky.com), I run a focused Rapid MVP Trial Sprint designed to take founders from idea/spec to a working web/app build quickly—before committing to full development.\n\nIf you share your top 2 must-have features, I can send back a concrete sprint breakdown and timeline today.\n\nBest,\nAnandovsky Studio\nhttps://anandovsky.com';
+
+      return {
+        leadTitle: titleGuess,
+        businessNiche: matchedOffer,
+        fitScore: score,
+        fitReason: 'Direct match for Anandovsky Studio’s scoped MVP sprint approach (heuristic draft — configure Groq or OpenRouter key for full AI tailoring).',
+        whatTheyNeed: needText,
+        suggestedSource: sourceGuess,
+        sourceUrl: sourceUrl || '',
+        whatsappPitch: dmPitch,
+        emailPitch: emailPitch
+      };
+    }
+
+    async function runAnalyzeAndDraftPitch() {
+      var raw = (state.pitchInputText || '').trim();
+      var srcUrl = (state.pitchSourceUrl || '').trim();
+      if (!raw) {
+        showToast('Paste a client post, job listing, or message first.');
+        return;
+      }
+
+      state.pitchLoading = true;
+      state.pitchError = null;
+      renderAppContent();
+
+      var sysPrompt = 'You are the founder of Anandovsky Studio (anandovsky.com), selling a high-value MVP Package / Rapid MVP Trial Sprint, custom Web/Android apps, and AI automations. Return ONLY a strictly valid JSON object with zero markdown or extra commentary.';
+      var userPrompt =
+        'Analyze the client post/message below for fit with Anandovsky Studio (anandovsky.com) MVP package and web/app services.\n\n' +
+        'CLIENT TEXT:\n"""\n' + raw.slice(0, 5000) + '\n"""\n' +
+        (srcUrl ? ('SOURCE URL: ' + srcUrl + '\n') : '') +
+        '\nReturn a single JSON object with these exact keys:\n' +
+        '- "leadTitle": short name/company or concise post title (max 60 chars)\n' +
+        '- "businessNiche": e.g. "SaaS Startup (MVP Sprint)" or "Local Clinic (Booking App)"\n' +
+        '- "fitScore": integer from 1 to 10\n' +
+        '- "fitReason": 1-2 short plain-English sentences explaining why this score\n' +
+        '- "whatTheyNeed": clear 1-2 sentence breakdown of what they actually need (beyond surface buzzwords)\n' +
+        '- "suggestedSource": one of "Reddit", "LinkedIn", "X / Twitter", "Hacker News", "Website", "Referral", "Cold Outreach", "Other"\n' +
+        '- "whatsappPitch": short, warm, human WhatsApp/DM pitch (under 75 words) positioning Anandovsky Studio / anandovsky.com Rapid MVP Trial Sprint with zero hype\n' +
+        '- "emailPitch": concise Email pitch starting with "Subject: ..." (under 130 words) tailored to their exact need and linking anandovsky.com';
+
+      try {
+        var aiRes = await callLeadAiWithFallback(userPrompt, sysPrompt);
+        var cleaned = stripAiJsonFences(aiRes.text);
+        var parsed = null;
+        try {
+          parsed = JSON.parse(cleaned);
+        } catch (e) {
+          var sIdx = cleaned.indexOf('{');
+          var eIdx = cleaned.lastIndexOf('}');
+          if (sIdx !== -1 && eIdx > sIdx) parsed = JSON.parse(cleaned.slice(sIdx, eIdx + 1));
+        }
+
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          var scoreNum = Math.min(10, Math.max(1, Math.round(Number(parsed.fitScore) || 7)));
+          state.pitchAnalysis = {
+            leadTitle: String(parsed.leadTitle || 'Analyzed Prospect').trim(),
+            businessNiche: String(parsed.businessNiche || 'MVP & Web Prospect').trim(),
+            fitScore: scoreNum,
+            fitReason: String(parsed.fitReason || '').trim(),
+            whatTheyNeed: String(parsed.whatTheyNeed || '').trim(),
+            suggestedSource: String(parsed.suggestedSource || 'Website').trim(),
+            sourceUrl: srcUrl,
+            whatsappPitch: String(parsed.whatsappPitch || '').trim(),
+            emailPitch: String(parsed.emailPitch || '').trim(),
+            savedToCrmId: null
+          };
+          state.pitchMeta = { source: aiRes.provider, modelUsed: aiRes.modelUsed };
+          showToast('Fit analysis & pitches drafted via ' + (aiRes.provider === 'groq' ? 'Groq' : aiRes.provider === 'openrouter' ? 'OpenRouter' : 'Gemini') + '!');
+        } else {
+          throw new Error('Model did not return a valid JSON analysis object.');
+        }
+      } catch (err) {
+        state.pitchAnalysis = buildHeuristicPitchAnalysis(raw, srcUrl);
+        state.pitchAnalysis.savedToCrmId = null;
+        state.pitchMeta = { source: 'fallback', modelUsed: 'Offline Draft Assistant' };
+        state.pitchError = (err && err.message ? err.message + '. ' : '') + 'Showing local heuristic fit & pitch draft.';
+      } finally {
+        state.pitchLoading = false;
+        renderAppContent();
+      }
+    }
+
+    function renderOsmFinderSectionHtml() {
+      var filtered = getFilteredLeads();
+      var total = state.leads.length;
+      var noWeb = state.leads.filter(function (l) { return !l.website; }).length;
+      var opps = state.leads.filter(function (l) { return !l.website || !(l.audit && l.audit.isHealthy); }).length;
+      var healthy = state.leads.filter(function (l) { return l.audit && l.audit.isHealthy; }).length;
+
+      var catSelectOpts = LEAD_CATEGORIES.map(function (c) {
+        return '<option value="' + escapeHtml(c.value) + '" ' + (state.leadCategory === c.value ? 'selected' : '') + '>' + escapeHtml(c.label) + '</option>';
+      }).join('');
+
+      var quickChips = [
+        { label: '🍽️ Restaurants', cat: 'Restaurants' },
+        { label: '☕ Cafes', cat: 'Cafes' },
+        { label: '🏨 Hotels', cat: 'Hotels' },
+        { label: '🏋️ Fitness', cat: 'Fitness' },
+        { label: '👟 Shoes & Footwear', cat: 'Shoes & Footwear' },
+        { label: '🛍️ Retail', cat: 'Retail' }
+      ].map(function (c) {
+        var active = !state.leadIsCustom && state.leadCategory === c.cat;
+        return '<button type="button" data-action="lead-quick-cat" data-cat="' + escapeHtml(c.cat) + '" style="font-size:11px;padding:4px 10px;border-radius:8px;font-weight:' + (active ? '700' : '600') + ';border:1px solid ' + (active ? '#D97706' : '#FDE68A') + ';background:' + (active ? '#F59E0B' : '#FFFBEB') + ';color:' + (active ? '#020617' : '#78350F') + ';">' + c.label + '</button>';
+      }).join('');
+
+      var presetChips = LEAD_PRESETS.map(function (p, i) {
+        return '<button type="button" data-action="lead-preset" data-idx="' + i + '" style="font-size:11px;padding:2px 10px;border-radius:8px;background:#F8FAFC;color:#334155;border:1px solid #E2E8F0;font-weight:500;">' + escapeHtml(p.city + ' • ' + p.industry) + '</button>';
+      }).join('');
+
+      var filterTabs = [
+        { id: 'all', label: 'All Leads (' + total + ')' },
+        { id: 'opportunities', label: '🔥 High Pitch Opportunity (' + opps + ')' },
+        { id: 'no-website', label: '⚠️ No Website (' + noWeb + ')' },
+        { id: 'healthy', label: '✅ Healthy Websites (' + healthy + ')' }
+      ].map(function (t) {
+        return '<button type="button" data-action="lead-filter" data-filter="' + t.id + '" class="pill-tab ' + (state.leadFilter === t.id ? 'active' : '') + '">' + t.label + '</button>';
+      }).join('');
+
+      var tableBodyHtml = '';
+      if (state.leadsLoading) {
+        tableBodyHtml =
+          '<tr><td colspan="6" style="padding:40px 16px;text-align:center;color:#64748B;">' +
+            '<div style="margin-bottom:8px;">' + icon('refreshCw', 28, 'color:#F59E0B;', 'animate-spin') + '</div>' +
+            '<p style="margin:0;font-weight:700;color:#1E293B;font-size:14px;">Searching real listings &amp; running live technical website audits...</p>' +
+            '<p style="margin:4px 0 0;font-size:12px;">Querying OpenStreetMap directory for <strong style="color:#92400E;">' + escapeHtml(state.leadIsCustom ? state.leadCustomCategory : state.leadCategory) + '</strong> in <strong style="color:#92400E;">' + escapeHtml(state.leadCity) + '</strong></p>' +
+          '</td></tr>';
+      } else if (!state.leadsSearchedOnce && state.leads.length === 0) {
+        tableBodyHtml =
+          '<tr><td colspan="6" style="padding:32px 16px;text-align:center;color:#64748B;">' +
+            '<div style="margin-bottom:8px;">' + icon('building2', 28, 'color:#F59E0B;') + '</div>' +
+            '<p style="margin:0;font-weight:700;color:#1E293B;font-size:13px;">Ready to Search Live OpenStreetMap Business Listings</p>' +
+            '<p style="margin:6px auto 12px;font-size:12px;max-width:460px;">Click <strong>Search Leads</strong> or pick any <strong>Quick Category</strong> above to fetch live POI listings and add local shops to your CRM.</p>' +
+            '<button type="button" data-action="lead-run-default" class="btn btn-amber">' + icon('search', 14) + '<span>Search ' + escapeHtml(state.leadCity) + ' • ' + escapeHtml(state.leadCategory) + '</span></button>' +
+          '</td></tr>';
+      } else if (filtered.length === 0) {
+        tableBodyHtml =
+          '<tr><td colspan="6" style="padding:36px 16px;text-align:center;color:#64748B;">' +
+            '<div style="margin-bottom:8px;">' + icon('building2', 28, 'color:#FCD34D;') + '</div>' +
+            '<p style="margin:0;font-weight:600;color:#334155;">' + (state.leadError ? escapeHtml(state.leadError) : (total === 0 ? 'No authentic listings found for "' + escapeHtml(state.leadLastSearched.industry) + '" in "' + escapeHtml(state.leadLastSearched.city) + '".' : 'No leads match the selected filter.')) + '</p>' +
+            '<p style="margin:4px 0 0;font-size:11px;color:#94A3B8;">Try a broader category (e.g. Restaurants, Footwear, Gym, Hotel, Retail) or check internet connectivity.</p>' +
+          '</td></tr>';
+      } else {
+        tableBodyHtml = filtered.map(function (lead) {
+          var hasWeb = Boolean(lead.website);
+          var isHealthy = lead.audit && lead.audit.isHealthy;
+          var isOpp = !hasWeb || (lead.audit && lead.audit.opportunity.indexOf('High') !== -1);
+          var waUrl = 'https://wa.me/?text=' + encodeURIComponent('Hello ' + lead.name + ', I noticed your business in ' + lead.city + ' and wanted to connect regarding your online presence!');
+          var alreadySaved = Boolean(state.crmSavedOsmIds && state.crmSavedOsmIds[lead.id]);
+
+          return '<tr>' +
+            '<td>' +
+              '<div style="font-weight:700;color:#0F172A;">' + escapeHtml(lead.name) + '</div>' +
+              '<div style="display:flex;align-items:center;gap:6px;font-size:11px;color:#64748B;margin-top:2px;flex-wrap:wrap;">' +
+                '<span style="font-size:10px;color:#047857;background:#ECFDF5;padding:1px 6px;border-radius:4px;border:1px solid #A7F3D0;font-weight:600;">' + escapeHtml((lead.osmType || 'node') + '/' + (lead.osmId || '')) + '</span>' +
+                (lead.coordsText ? '<span class="font-mono" style="font-size:10px;color:#64748B;">' + escapeHtml(lead.coordsText) + '</span>' : '') +
+              '</div>' +
+            '</td>' +
+            '<td>' +
+              '<div style="display:inline-block;padding:2px 6px;border-radius:4px;background:#F1F5F9;color:#334155;font-weight:600;font-size:10px;margin-bottom:4px;">' + escapeHtml(lead.osmTag || lead.industry) + '</div>' +
+              '<div class="truncate" style="font-size:11px;color:#64748B;max-width:220px;display:flex;align-items:center;gap:4px;">' + icon('mapPin', 12, 'color:#D97706;') + '<span class="truncate">' + escapeHtml(lead.address) + '</span></div>' +
+            '</td>' +
+            '<td class="font-mono" style="white-space:nowrap;color:#334155;font-weight:500;">' +
+              (lead.hasPhone
+                ? '<a href="tel:' + escapeHtml(lead.phone) + '" style="display:inline-flex;align-items:center;gap:4px;">' + icon('phone', 12, 'color:#059669;') + '<span>' + escapeHtml(lead.phone) + '</span></a>'
+                : '<span style="font-size:11px;color:#94A3B8;font-family:inherit;">Not listed on OSM</span>') +
+            '</td>' +
+            '<td style="white-space:nowrap;">' +
+              (hasWeb
+                ? '<a href="' + escapeHtml(lead.website) + '" target="_blank" rel="noopener noreferrer" style="color:#92400E;font-weight:600;text-decoration:underline;display:inline-flex;align-items:center;gap:4px;max-width:160px;">' + icon('globe', 12) + '<span class="truncate">' + escapeHtml(lead.website.replace(/^https?:\/\//, '')) + '</span>' + icon('externalLink', 10) + '</a>'
+                : '<span style="padding:2px 8px;border-radius:9999px;background:#F1F5F9;color:#64748B;font-weight:700;font-size:10px;border:1px solid #E2E8F0;">No Website</span>') +
+            '</td>' +
+            '<td>' +
+              '<div style="display:flex;align-items:center;gap:6px;">' +
+                icon(isHealthy ? 'checkCircle2' : (hasWeb ? 'alertTriangle' : 'xCircle'), 14, 'color:' + (isHealthy ? '#059669' : (hasWeb ? '#D97706' : '#F43F5E')) + ';') +
+                '<span style="font-weight:700;font-size:11px;color:' + (isHealthy ? '#047857' : (hasWeb ? '#92400E' : '#BE123C')) + ';">' + escapeHtml((lead.audit && lead.audit.status) || 'Pending') + '</span>' +
+              '</div>' +
+              '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:4px;font-size:10px;">' +
+                (hasWeb ? '<span style="padding:1px 6px;border-radius:4px;font-weight:600;' + (lead.audit && lead.audit.hasSsl ? 'background:#ECFDF5;color:#065F46;border:1px solid #A7F3D0;' : 'background:#FFF1F2;color:#9F1239;border:1px solid #FECDD3;') + '">' + (lead.audit && lead.audit.hasSsl ? 'SSL Active' : 'No SSL') + '</span>' : '') +
+                (isOpp ? '<span style="padding:1px 6px;border-radius:4px;background:#FEF3C7;color:#78350F;border:1px solid #FCD34D;font-weight:700;">🎯 Pitch Opportunity</span>' : '') +
+              '</div>' +
+            '</td>' +
+            '<td style="text-align:right;white-space:nowrap;">' +
+              '<div style="display:inline-flex;align-items:center;gap:6px;">' +
+                '<button type="button" data-action="save-osm-to-crm" data-id="' + escapeHtml(lead.id) + '" class="btn ' + (alreadySaved ? 'btn-soft' : 'btn-amber') + '" style="padding:5px 10px;font-size:11px;">' +
+                  icon(alreadySaved ? 'check' : 'plus', 12) + '<span>' + (alreadySaved ? 'In CRM' : 'Add to CRM') + '</span>' +
+                '</button>' +
+                '<button type="button" data-action="copy-lead" data-id="' + escapeHtml(lead.id) + '" class="btn-soft" style="padding:6px;border-radius:8px;border:1px solid #FDE68A;" title="Copy lead contact info">' +
+                  icon(state.copiedLeadId === lead.id ? 'check' : 'copy', 14, state.copiedLeadId === lead.id ? 'color:#059669;' : 'color:#B45309;') +
+                '</button>' +
+                '<a href="' + waUrl + '" target="_blank" rel="noopener noreferrer" style="padding:6px;border-radius:8px;background:#ECFDF5;color:#065F46;border:1px solid #A7F3D0;display:inline-flex;" title="Contact via WhatsApp">' +
+                  icon('messageCircle', 14, 'color:#059669;') +
+                '</a>' +
+              '</div>' +
+            '</td>' +
+          '</tr>';
+        }).join('');
+      }
+
+      return '<div style="display:flex;flex-direction:column;gap:14px;padding-top:14px;border-top:1px solid #FEF3C7;">' +
+        '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">' +
+          '<div style="font-size:12px;color:#78350F;">Live OpenStreetMap POI lookup with SSL audit, CSV export &amp; 1-click CRM import</div>' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+            '<button type="button" data-action="toggle-gplaces-config" class="btn ' + (state.googlePlacesApiKey ? 'btn-soft' : 'btn-white') + '" style="font-size:12px;padding:6px 10px;' + (state.googlePlacesApiKey ? 'background:#ECFDF5;color:#065F46;border-color:#6EE7B7;' : '') + '">' +
+              icon('key', 13) + '<span>' + (state.googlePlacesApiKey ? 'Google Places Override On' : 'Places API Key (Optional)') + '</span>' +
+            '</button>' +
+            '<button type="button" data-action="export-leads-csv" ' + (filtered.length === 0 ? 'disabled' : '') + ' class="btn btn-amber" style="font-size:12px;padding:6px 12px;">' +
+              icon('download', 13) + '<span>Export CSV (' + filtered.length + ')</span>' +
+            '</button>' +
+          '</div>' +
+        '</div>' +
+        (state.showGooglePlacesConfig
+          ? '<div style="padding:12px 14px;border-radius:12px;background:#FFFDF7;border:1px solid #FCD34D;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">' +
+              '<div style="flex:1;min-width:220px;">' +
+                '<div style="font-size:11px;font-weight:800;text-transform:uppercase;color:#78350F;">Google Places API (New) Key Override</div>' +
+                '<div style="font-size:11px;color:#78350F;margin-top:2px;">Optional: routes Custom Text Box queries through Google Places API (New).</div>' +
+              '</div>' +
+              '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                '<input id="lead-gplaces-key-input" type="password" value="' + escapeHtml(state.googlePlacesApiKey || '') + '" placeholder="AIza..." class="input font-mono" style="width:210px;font-size:12px;padding:6px 10px;" />' +
+                '<button type="button" data-action="save-gplaces-key" class="btn btn-amber" style="padding:6px 12px;font-size:12px;">Save Key</button>' +
+                (state.googlePlacesApiKey ? '<button type="button" data-action="clear-gplaces-key" class="btn btn-white" style="padding:6px 10px;font-size:12px;color:#BE123C;">Clear</button>' : '') +
+              '</div>' +
+            '</div>'
+          : '') +
+        '<form id="lead-search-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;align-items:end;">' +
+          '<div style="display:flex;flex-direction:column;gap:4px;">' +
+            '<div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;">' +
+              '<span style="display:inline-flex;align-items:center;gap:4px;">' + icon('mapPin', 14, 'color:#D97706;') + ' Target Location / Region</span>' +
+              (state.leadCity !== 'Thiruvananthapuram, Kerala' ? '<button type="button" data-action="reset-lead-city" style="background:none;border:none;font-size:10px;color:#92400E;text-decoration:underline;font-weight:600;">Reset</button>' : '') +
+            '</div>' +
+            '<input id="lead-city-input" type="text" required value="' + escapeHtml(state.leadCity) + '" placeholder="Enter city, town, or region..." class="input" style="background:#FFFDF7;font-size:12px;" />' +
+          '</div>' +
+          '<div style="display:flex;flex-direction:column;gap:4px;">' +
+            '<div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;">' +
+              '<span style="display:inline-flex;align-items:center;gap:4px;">' + icon('briefcase', 14, 'color:#D97706;') + ' Category / Industry</span>' +
+              '<button type="button" data-action="toggle-lead-custom" style="font-size:10px;color:#78350F;font-weight:700;background:#FEF3C7;padding:2px 8px;border-radius:6px;border:1px solid #FCD34D;">' + (state.leadIsCustom ? '← Common Dropdown' : '✏️ Custom Text') + '</button>' +
+            '</div>' +
+            (state.leadIsCustom
+              ? '<input id="lead-custom-cat-input" type="text" required value="' + escapeHtml(state.leadCustomCategory) + '" placeholder="Type custom category..." class="input" style="background:#FFFDF7;font-size:12px;border-color:#FCD34D;" />'
+              : '<select id="lead-cat-select" class="select" style="background:#FFFDF7;font-size:12px;">' + catSelectOpts + '</select>') +
+          '</div>' +
+          '<div>' +
+            '<button type="submit" ' + (state.leadsLoading ? 'disabled' : '') + ' class="btn btn-amber" style="width:100%;padding:9px 16px;">' +
+              (state.leadsLoading ? icon('refreshCw', 14, '', 'animate-spin') + '<span>Searching...</span>' : icon('search', 14) + '<span>Search Leads</span>') +
+            '</button>' +
+          '</div>' +
+        '</form>' +
+        '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;"><span style="font-size:11px;font-weight:700;color:#94A3B8;text-transform:uppercase;">Quick Categories:</span>' + quickChips + '</div>' +
+        '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;"><span style="font-size:11px;font-weight:700;color:#94A3B8;text-transform:uppercase;">Popular Searches:</span>' + presetChips + '</div>' +
+        (state.leadError
+          ? '<div style="border-radius:12px;background:#FFF1F2;border:1px solid #FDA4AF;padding:10px 14px;font-size:12px;color:#9F1239;font-weight:600;">⚠️ ' + escapeHtml(state.leadError) + '</div>'
+          : (state.leadStatusMessage
+              ? '<div style="border-radius:12px;background:#ECFDF5;border:1px solid #A7F3D0;padding:10px 14px;font-size:12px;color:#065F46;font-weight:600;">✓ ' + escapeHtml(state.leadStatusMessage) + '</div>'
+              : '')) +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+          '<div class="pill-tabs">' + filterTabs + '</div>' +
+          '<div style="font-size:12px;color:#64748B;font-weight:500;">Showing <strong style="color:#1E293B;">' + filtered.length + '</strong> in <strong style="color:#92400E;">' + escapeHtml(state.leadLastSearched.city) + '</strong></div>' +
+        '</div>' +
+        '<div class="table-wrap"><div class="table-scroll"><table class="leads-table">' +
+          '<thead><tr><th>Business Name &amp; OSM Pin</th><th>OSM Tag &amp; Address</th><th>Phone</th><th>Website URL</th><th>Website Status</th><th style="text-align:right;">Actions</th></tr></thead>' +
+          '<tbody>' + tableBodyHtml + '</tbody>' +
+        '</table></div></div>' +
+      '</div>';
+    }
+
+    function getLeadAiReadyLabel() {
+      var hasGroq = Boolean((state.groqApiKey || '').trim());
+      var hasOr = Boolean((state.openRouterApiKey || '').trim());
+      var hasGem = Boolean((state.aiApiKey || '').trim());
+      if (hasGroq && hasOr) return 'Groq Primary • OpenRouter Fallback';
+      if (hasGroq) return 'Groq Primary';
+      if (hasOr) return 'OpenRouter Active';
+      if (hasGem) return 'Gemini Active';
+      return 'Add Groq / OpenRouter Key';
+    }
+
+    function getPlatformBadgeMeta(platform) {
+      var p = normalizeIntentPlatform(platform);
+      if (p === 'Reddit') return { bg: '#FFF7ED', color: '#C2410C', border: '#FDBA74', icon: '🟠 Reddit' };
+      if (p === 'LinkedIn') return { bg: '#EFF6FF', color: '#1D4ED8', border: '#BFDBFE', icon: '💼 LinkedIn' };
+      if (p === 'X / Twitter') return { bg: '#F8FAFC', color: '#0F172A', border: '#CBD5E1', icon: '𝕏 X / Twitter' };
+      if (p === 'Hacker News') return { bg: '#FEF3C7', color: '#92400E', border: '#FCD34D', icon: '🟧 Hacker News' };
+      return { bg: '#ECFDF5', color: '#047857', border: '#A7F3D0', icon: '🔍 Google' };
+    }
+
     function renderLeadScraper(container) {
       var allCrm = Array.isArray(state.crmLeads) ? state.crmLeads : [];
       var urgentLeads = allCrm.filter(function (l) {
         var info = getFollowUpInfo(l.nextFollowUpDate, l.status);
         return info.state === 'overdue' || info.state === 'today';
       });
-      var proposalCount = allCrm.filter(function (l) { return l.status === 'Proposal Sent'; }).length;
-      var wonCount = allCrm.filter(function (l) { return l.status === 'Won / Closed'; }).length;
+      var repliedCount = allCrm.filter(function (l) { return l.status === 'Replied'; }).length;
+      var wonCount = allCrm.filter(function (l) { return l.status === 'Won/Closed'; }).length;
+
+      var activeTab = (state.leadsSubTab === 'analyze' || state.leadsSubTab === 'crm') ? state.leadsSubTab : 'intent';
+      var demoOrOldCount = allCrm.filter(function (l) {
+        if (/^crm-10\d+$/.test(String(l.id || ''))) return true;
+        var info = getFollowUpInfo(l.nextFollowUpDate, l.status);
+        return info.state === 'overdue';
+      }).length;
 
       var statusPills = [
         { id: 'all', label: 'All (' + allCrm.length + ')' },
-        { id: 'due', label: '🔔 Follow-Ups Due (' + urgentLeads.length + ')' }
+        { id: 'due', label: '🔔 Due (' + urgentLeads.length + ')' }
       ].concat(CRM_STATUSES.map(function (st) {
         var cnt = allCrm.filter(function (l) { return l.status === st; }).length;
         return { id: st, label: st + ' (' + cnt + ')' };
@@ -4512,134 +5121,90 @@
       var subTabsBarHtml =
         '<div class="white-card" style="padding:12px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">' +
           '<div class="pill-tabs" role="tablist" aria-label="Find Clients &amp; Leads workspace mode">' +
-            '<button type="button" role="tab" aria-selected="' + (state.leadsSubTab === 'osm' ? 'true' : 'false') + '" data-action="leads-subtab" data-subtab="osm" class="pill-tab ' + (state.leadsSubTab === 'osm' ? 'active' : '') + '">' +
-              '🌐 Local Lead Finder (OSM)' + (state.leads.length > 0 ? ' (' + state.leads.length + ')' : '') +
+            '<button type="button" role="tab" aria-selected="' + (activeTab === 'intent' ? 'true' : 'false') + '" data-action="leads-subtab" data-subtab="intent" class="pill-tab ' + (activeTab === 'intent' ? 'active' : '') + '">' +
+              '🔎 MVP &amp; Intent Finder' + (state.intentLinks.length > 0 ? ' (' + state.intentLinks.length + ')' : '') +
             '</button>' +
-            '<button type="button" role="tab" aria-selected="' + (state.leadsSubTab === 'crm' ? 'true' : 'false') + '" data-action="leads-subtab" data-subtab="crm" class="pill-tab ' + (state.leadsSubTab === 'crm' ? 'active' : '') + '">' +
+            '<button type="button" role="tab" aria-selected="' + (activeTab === 'analyze' ? 'true' : 'false') + '" data-action="leads-subtab" data-subtab="analyze" class="pill-tab ' + (activeTab === 'analyze' ? 'active' : '') + '">' +
+              '✨ Analyze &amp; Draft Pitch' + (state.pitchAnalysis ? ' (Ready)' : '') +
+            '</button>' +
+            '<button type="button" role="tab" aria-selected="' + (activeTab === 'crm' ? 'true' : 'false') + '" data-action="leads-subtab" data-subtab="crm" class="pill-tab ' + (activeTab === 'crm' ? 'active' : '') + '">' +
               '🎯 CRM &amp; Outreach Pipeline (' + allCrm.length + ')' + (urgentLeads.length > 0 ? ' • ' + urgentLeads.length + ' Due' : '') +
             '</button>' +
           '</div>' +
           '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-            (state.leadsSubTab === 'crm'
-              ? '<button type="button" data-action="leads-subtab" data-subtab="osm" class="btn btn-soft" style="font-size:12px;padding:6px 12px;">' + icon('search', 13) + '<span>Find Local Leads (OSM)</span></button>'
-              : '<button type="button" data-action="leads-subtab" data-subtab="crm" class="btn btn-soft" style="font-size:12px;padding:6px 12px;">' + icon('target', 13) + '<span>Open CRM Pipeline (' + allCrm.length + ')</span></button>') +
+            '<button type="button" data-action="open-ai-key" class="btn btn-soft" style="font-size:12px;padding:6px 12px;">' +
+              icon('key', 13, 'color:#D97706;') + '<span>' + escapeHtml(getLeadAiReadyLabel()) + '</span>' +
+            '</button>' +
           '</div>' +
         '</div>';
 
-      if (state.leadsSubTab === 'osm') {
-        var filtered = getFilteredLeads();
-        var total = state.leads.length;
-        var noWeb = state.leads.filter(function (l) { return !l.website; }).length;
-        var opps = state.leads.filter(function (l) { return !l.website || !(l.audit && l.audit.isHealthy); }).length;
-        var healthy = state.leads.filter(function (l) { return l.audit && l.audit.isHealthy; }).length;
-
-        var catSelectOpts = LEAD_CATEGORIES.map(function (c) {
-          return '<option value="' + escapeHtml(c.value) + '" ' + (state.leadCategory === c.value ? 'selected' : '') + '>' + escapeHtml(c.label) + '</option>';
+      if (activeTab === 'intent') {
+        var offerOpts = INTENT_OFFERS.map(function (off) {
+          return '<option value="' + escapeHtml(off) + '" ' + (state.intentOffer === off ? 'selected' : '') + '>' + escapeHtml(off) + '</option>';
+        }).join('');
+        var audListOptions = INTENT_AUDIENCES.map(function (aud) {
+          return '<option value="' + escapeHtml(aud) + '"></option>';
+        }).join('');
+        var audQuickChips = INTENT_AUDIENCES.slice(0, 3).map(function (aud) {
+          var isAct = state.intentAudience === aud;
+          return '<button type="button" data-action="intent-quick-audience" data-audience="' + escapeHtml(aud) + '" style="font-size:11px;padding:3px 10px;border-radius:8px;font-weight:' + (isAct ? '700' : '600') + ';border:1px solid ' + (isAct ? '#D97706' : '#FDE68A') + ';background:' + (isAct ? '#F59E0B' : '#FFFBEB') + ';color:' + (isAct ? '#020617' : '#78350F') + ';">' + escapeHtml(aud) + '</button>';
         }).join('');
 
-        var quickChips = [
-          { label: '🍽️ Restaurants', cat: 'Restaurants' },
-          { label: '☕ Cafes', cat: 'Cafes' },
-          { label: '🏨 Hotels', cat: 'Hotels' },
-          { label: '🏋️ Fitness', cat: 'Fitness' },
-          { label: '👟 Shoes & Footwear', cat: 'Shoes & Footwear' },
-          { label: '🛍️ Retail', cat: 'Retail' }
-        ].map(function (c) {
-          var active = !state.leadIsCustom && state.leadCategory === c.cat;
-          return '<button type="button" data-action="lead-quick-cat" data-cat="' + escapeHtml(c.cat) + '" style="font-size:11px;padding:4px 10px;border-radius:8px;font-weight:' + (active ? '700' : '600') + ';border:1px solid ' + (active ? '#D97706' : '#FDE68A') + ';background:' + (active ? '#F59E0B' : '#FFFBEB') + ';color:' + (active ? '#020617' : '#78350F') + ';">' + c.label + '</button>';
-        }).join('');
-
-        var presetChips = LEAD_PRESETS.map(function (p, i) {
-          return '<button type="button" data-action="lead-preset" data-idx="' + i + '" style="font-size:11px;padding:2px 10px;border-radius:8px;background:#F8FAFC;color:#334155;border:1px solid #E2E8F0;font-weight:500;">' + escapeHtml(p.city + ' • ' + p.industry) + '</button>';
-        }).join('');
-
-        var filterTabs = [
-          { id: 'all', label: 'All Leads (' + total + ')' },
-          { id: 'opportunities', label: '🔥 High Pitch Opportunity (' + opps + ')' },
-          { id: 'no-website', label: '⚠️ No Website (' + noWeb + ')' },
-          { id: 'healthy', label: '✅ Healthy Websites (' + healthy + ')' }
-        ].map(function (t) {
-          return '<button type="button" data-action="lead-filter" data-filter="' + t.id + '" class="pill-tab ' + (state.leadFilter === t.id ? 'active' : '') + '">' + t.label + '</button>';
-        }).join('');
-
-        var tableBodyHtml = '';
-        if (state.leadsLoading) {
-          tableBodyHtml =
-            '<tr><td colspan="6" style="padding:48px 16px;text-align:center;color:#64748B;">' +
+        var linksHtml = '';
+        if (state.intentLoading) {
+          linksHtml =
+            '<div class="white-card" style="padding:36px 20px;text-align:center;">' +
               '<div style="margin-bottom:8px;">' + icon('refreshCw', 28, 'color:#F59E0B;', 'animate-spin') + '</div>' +
-              '<p style="margin:0;font-weight:700;color:#1E293B;font-size:14px;">Searching real listings &amp; running live technical website audits...</p>' +
-              '<p style="margin:4px 0 0;font-size:12px;">Querying OpenStreetMap directory for <strong style="color:#92400E;">' + escapeHtml(state.leadIsCustom ? state.leadCustomCategory : state.leadCategory) + '</strong> in <strong style="color:#92400E;">' + escapeHtml(state.leadCity) + '</strong></p>' +
-            '</td></tr>';
-        } else if (!state.leadsSearchedOnce && state.leads.length === 0) {
-          tableBodyHtml =
-            '<tr><td colspan="6" style="padding:48px 16px;text-align:center;color:#64748B;">' +
-              '<div style="margin-bottom:8px;">' + icon('building2', 32, 'color:#F59E0B;') + '</div>' +
-              '<p style="margin:0;font-weight:700;color:#1E293B;font-size:14px;">Ready to Search Live OpenStreetMap Business Listings</p>' +
-              '<p style="margin:6px auto 14px;font-size:12px;max-width:460px;">Offline-safe mode active on local startup. Click <strong>Search Leads</strong> or pick any <strong>Quick Category</strong> above to fetch live POI listings and add promising leads to your CRM pipeline.</p>' +
-              '<button type="button" data-action="lead-run-default" class="btn btn-amber">' + icon('search', 14) + '<span>Search ' + escapeHtml(state.leadCity) + ' • ' + escapeHtml(state.leadCategory) + '</span></button>' +
-            '</td></tr>';
-        } else if (filtered.length === 0) {
-          tableBodyHtml =
-            '<tr><td colspan="6" style="padding:48px 16px;text-align:center;color:#64748B;">' +
-              '<div style="margin-bottom:8px;">' + icon('building2', 32, 'color:#FCD34D;') + '</div>' +
-              '<p style="margin:0;font-weight:600;color:#334155;">' + (state.leadError ? escapeHtml(state.leadError) : (total === 0 ? 'No authentic listings found for "' + escapeHtml(state.leadLastSearched.industry) + '" in "' + escapeHtml(state.leadLastSearched.city) + '".' : 'No leads match the selected filter.')) + '</p>' +
-              '<p style="margin:4px 0 0;font-size:11px;color:#94A3B8;">Try a broader category (e.g. Restaurants, Footwear, Gym, Hotel, Retail) or check internet connectivity.</p>' +
-            '</td></tr>';
+              '<p style="margin:0;font-weight:800;color:#451A03;font-size:14px;">Generating live intent search queries via Groq / OpenRouter...</p>' +
+              '<p style="margin:4px 0 0;font-size:12px;color:#78350F;">Crafting Boolean searches for founders actively asking for ' + escapeHtml(state.intentOffer) + '</p>' +
+            '</div>';
+        } else if (state.intentLinks && state.intentLinks.length > 0) {
+          var metaText = state.intentMeta && state.intentMeta.source === 'fallback'
+            ? ('Smart Query Builder (' + escapeHtml(state.intentMeta.modelUsed || 'Local') + ')')
+            : ('Live via ' + escapeHtml((state.intentMeta.source || 'AI').toUpperCase()) + (state.intentMeta.modelUsed ? ' • ' + escapeHtml(state.intentMeta.modelUsed) : ''));
+          linksHtml =
+            '<div class="white-card" style="display:flex;flex-direction:column;gap:14px;">' +
+              '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid #FEF3C7;">' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                  '<h3 style="margin:0;font-size:15px;font-weight:800;color:#451A03;">' + state.intentLinks.length + ' Live Buyer-Intent Search Links</h3>' +
+                  '<span style="font-size:11px;font-weight:700;padding:2px 10px;border-radius:9999px;background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;">' + metaText + '</span>' +
+                '</div>' +
+                '<span style="font-size:11px;color:#78350F;">Open a search → find a fresh thread → paste it into <strong>Analyze &amp; Draft Pitch</strong></span>' +
+              '</div>' +
+              (state.intentError
+                ? '<div style="border-radius:10px;background:#FFFBEB;border:1px solid #FCD34D;padding:8px 12px;font-size:11px;color:#92400E;font-weight:600;">ℹ️ ' + escapeHtml(state.intentError) + '</div>'
+                : '') +
+              '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;">' +
+                state.intentLinks.map(function (lnk) {
+                  var pMeta = getPlatformBadgeMeta(lnk.platform);
+                  return '<div style="background:#FFFDF7;border:1px solid #FDE68A;border-radius:14px;padding:14px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;">' +
+                    '<div style="display:flex;flex-direction:column;gap:8px;">' +
+                      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+                        '<span style="font-size:11px;font-weight:800;padding:2px 9px;border-radius:9999px;background:' + pMeta.bg + ';color:' + pMeta.color + ';border:1px solid ' + pMeta.border + ';">' + pMeta.icon + '</span>' +
+                        '<a href="' + escapeHtml(lnk.url) + '" target="_blank" rel="noopener noreferrer" class="btn btn-amber" style="padding:5px 11px;font-size:11px;text-decoration:none;">' +
+                          '<span>Open Search</span>' + icon('externalLink', 12) +
+                        '</a>' +
+                      '</div>' +
+                      '<div style="font-size:13px;font-weight:800;color:#451A03;line-height:1.3;">' + escapeHtml(lnk.title) + '</div>' +
+                      '<div style="font-size:11px;color:#78350F;line-height:1.45;">' + escapeHtml(lnk.reason) + '</div>' +
+                      '<div class="font-mono" style="font-size:11px;color:#57534E;background:#FFFFFF;border:1px solid #FDE68A;border-radius:8px;padding:7px 9px;word-break:break-word;">' + escapeHtml(lnk.query) + '</div>' +
+                    '</div>' +
+                    '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px;">' +
+                      '<button type="button" data-action="copy-intent-query" data-query="' + escapeHtml(lnk.query) + '" class="btn btn-soft" style="padding:4px 9px;font-size:11px;">' + icon('copy', 11) + '<span>Copy Query</span></button>' +
+                      '<button type="button" data-action="leads-subtab" data-subtab="analyze" class="btn btn-white" style="padding:4px 9px;font-size:11px;">Draft Pitch for Result →</button>' +
+                    '</div>' +
+                  '</div>';
+                }).join('') +
+              '</div>' +
+            '</div>';
         } else {
-          tableBodyHtml = filtered.map(function (lead) {
-            var hasWeb = Boolean(lead.website);
-            var isHealthy = lead.audit && lead.audit.isHealthy;
-            var isOpp = !hasWeb || (lead.audit && lead.audit.opportunity.indexOf('High') !== -1);
-            var waUrl = 'https://wa.me/?text=' + encodeURIComponent('Hello ' + lead.name + ', I noticed your business in ' + lead.city + ' and wanted to connect regarding your online presence!');
-            var alreadySaved = Boolean(state.crmSavedOsmIds && state.crmSavedOsmIds[lead.id]);
-
-            return '<tr>' +
-              '<td>' +
-                '<div style="font-weight:700;color:#0F172A;">' + escapeHtml(lead.name) + '</div>' +
-                '<div style="display:flex;align-items:center;gap:6px;font-size:11px;color:#64748B;margin-top:2px;flex-wrap:wrap;">' +
-                  '<span style="font-size:10px;color:#047857;background:#ECFDF5;padding:1px 6px;border-radius:4px;border:1px solid #A7F3D0;font-weight:600;">' + escapeHtml((lead.osmType || 'node') + '/' + (lead.osmId || '')) + '</span>' +
-                  (lead.coordsText ? '<span class="font-mono" style="font-size:10px;color:#64748B;">' + escapeHtml(lead.coordsText) + '</span>' : '') +
-                '</div>' +
-              '</td>' +
-              '<td>' +
-                '<div style="display:inline-block;padding:2px 6px;border-radius:4px;background:#F1F5F9;color:#334155;font-weight:600;font-size:10px;margin-bottom:4px;">' + escapeHtml(lead.osmTag || lead.industry) + '</div>' +
-                '<div class="truncate" style="font-size:11px;color:#64748B;max-width:220px;display:flex;align-items:center;gap:4px;">' + icon('mapPin', 12, 'color:#D97706;') + '<span class="truncate">' + escapeHtml(lead.address) + '</span></div>' +
-              '</td>' +
-              '<td class="font-mono" style="white-space:nowrap;color:#334155;font-weight:500;">' +
-                (lead.hasPhone
-                  ? '<a href="tel:' + escapeHtml(lead.phone) + '" style="display:inline-flex;align-items:center;gap:4px;">' + icon('phone', 12, 'color:#059669;') + '<span>' + escapeHtml(lead.phone) + '</span></a>'
-                  : '<span style="font-size:11px;color:#94A3B8;font-family:inherit;">Not listed on OSM</span>') +
-              '</td>' +
-              '<td style="white-space:nowrap;">' +
-                (hasWeb
-                  ? '<a href="' + escapeHtml(lead.website) + '" target="_blank" rel="noopener noreferrer" style="color:#92400E;font-weight:600;text-decoration:underline;display:inline-flex;align-items:center;gap:4px;max-width:160px;">' + icon('globe', 12) + '<span class="truncate">' + escapeHtml(lead.website.replace(/^https?:\/\//, '')) + '</span>' + icon('externalLink', 10) + '</a>'
-                  : '<span style="padding:2px 8px;border-radius:9999px;background:#F1F5F9;color:#64748B;font-weight:700;font-size:10px;border:1px solid #E2E8F0;">No Website</span>') +
-              '</td>' +
-              '<td>' +
-                '<div style="display:flex;align-items:center;gap:6px;">' +
-                  icon(isHealthy ? 'checkCircle2' : (hasWeb ? 'alertTriangle' : 'xCircle'), 14, 'color:' + (isHealthy ? '#059669' : (hasWeb ? '#D97706' : '#F43F5E')) + ';') +
-                  '<span style="font-weight:700;font-size:11px;color:' + (isHealthy ? '#047857' : (hasWeb ? '#92400E' : '#BE123C')) + ';">' + escapeHtml((lead.audit && lead.audit.status) || 'Pending') + '</span>' +
-                '</div>' +
-                '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:4px;font-size:10px;">' +
-                  (hasWeb ? '<span style="padding:1px 6px;border-radius:4px;font-weight:600;' + (lead.audit && lead.audit.hasSsl ? 'background:#ECFDF5;color:#065F46;border:1px solid #A7F3D0;' : 'background:#FFF1F2;color:#9F1239;border:1px solid #FECDD3;') + '">' + (lead.audit && lead.audit.hasSsl ? 'SSL Active' : 'No SSL') + '</span>' : '') +
-                  (isOpp ? '<span style="padding:1px 6px;border-radius:4px;background:#FEF3C7;color:#78350F;border:1px solid #FCD34D;font-weight:700;">🎯 Pitch Opportunity</span>' : '') +
-                '</div>' +
-              '</td>' +
-              '<td style="text-align:right;white-space:nowrap;">' +
-                '<div style="display:inline-flex;align-items:center;gap:6px;">' +
-                  '<button type="button" data-action="save-osm-to-crm" data-id="' + escapeHtml(lead.id) + '" class="btn ' + (alreadySaved ? 'btn-soft' : 'btn-amber') + '" style="padding:5px 10px;font-size:11px;">' +
-                    icon(alreadySaved ? 'check' : 'plus', 12) + '<span>' + (alreadySaved ? 'In CRM' : 'Add to CRM') + '</span>' +
-                  '</button>' +
-                  '<button type="button" data-action="copy-lead" data-id="' + escapeHtml(lead.id) + '" class="btn-soft" style="padding:6px;border-radius:8px;border:1px solid #FDE68A;" title="Copy lead contact info">' +
-                    icon(state.copiedLeadId === lead.id ? 'check' : 'copy', 14, state.copiedLeadId === lead.id ? 'color:#059669;' : 'color:#B45309;') +
-                  '</button>' +
-                  '<a href="' + waUrl + '" target="_blank" rel="noopener noreferrer" style="padding:6px;border-radius:8px;background:#ECFDF5;color:#065F46;border:1px solid #A7F3D0;display:inline-flex;" title="Contact via WhatsApp">' +
-                    icon('messageCircle', 14, 'color:#059669;') +
-                  '</a>' +
-                '</div>' +
-              '</td>' +
-            '</tr>';
-          }).join('');
+          linksHtml =
+            '<div class="white-card" style="padding:28px 20px;text-align:center;">' +
+              '<div style="margin-bottom:8px;">' + icon('compass', 30, 'color:#D97706;') + '</div>' +
+              '<h3 style="margin:0;font-size:15px;font-weight:800;color:#451A03;">Find Founders &amp; Businesses Actively Asking for Help Right Now</h3>' +
+              '<p style="margin:6px auto 14px;font-size:12px;color:#78350F;max-width:540px;">Pick your Anandovsky Studio offer and audience above, then click <strong>Generate Live Search Links</strong> to create 6–8 live Google, Reddit, LinkedIn, X/Twitter, and Hacker News searches.</p>' +
+              '<button type="button" data-action="generate-intent-links" class="btn btn-amber">' + icon('sparkles', 14) + '<span>Generate Live Search Links</span></button>' +
+            '</div>';
         }
 
         container.innerHTML =
@@ -4648,97 +5213,171 @@
             '<div class="white-card" style="display:flex;flex-direction:column;gap:16px;">' +
               '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding-bottom:12px;border-bottom:1px solid #FEF3C7;">' +
                 '<div style="display:flex;align-items:center;gap:10px;">' +
-                  '<div class="stat-icon" style="background:#FEF3C7;color:#92400E;">' + icon('building2', 20) + '</div>' +
+                  '<div class="stat-icon" style="background:#FEF3C7;color:#92400E;">' + icon('compass', 20) + '</div>' +
                   '<div>' +
                     '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-                      '<h2 class="card-title" style="color:#451A03;">Local Client &amp; Business Lead Generator</h2>' +
-                      '<span style="display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:9999px;font-size:10px;font-weight:700;background:#D1FAE5;color:#065F46;border:1px solid #6EE7B7;">' +
-                        '<span class="animate-pulse" style="width:6px;height:6px;border-radius:9999px;background:#10B981;"></span> Real OpenStreetMap Listings &amp; Live Audits' +
-                      '</span>' +
+                      '<h2 class="card-title" style="color:#451A03;">MVP &amp; Buyer-Intent Search Finder</h2>' +
+                      '<span style="font-size:10px;font-weight:800;padding:2px 9px;border-radius:9999px;background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;">anandovsky.com • Groq → OpenRouter</span>' +
                     '</div>' +
-                    '<p class="card-sub" style="color:#78350F;">Live POI directory extraction with HTTP audits, SSL checks, CSV export &amp; 1-click CRM import</p>' +
+                    '<p class="card-sub" style="color:#78350F;">Generate live URL-encoded queries across Google, Reddit, LinkedIn, X &amp; Hacker News for active MVP/dev buyers</p>' +
                   '</div>' +
-                '</div>' +
-                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-                  '<button type="button" data-action="toggle-gplaces-config" class="btn ' + (state.googlePlacesApiKey ? 'btn-soft' : 'btn-white') + '" style="' + (state.googlePlacesApiKey ? 'background:#ECFDF5;color:#065F46;border-color:#6EE7B7;' : '') + '">' +
-                    icon('key', 14) + '<span>' + (state.googlePlacesApiKey ? 'Google Places Override On' : 'Places API Key (Optional)') + '</span>' +
-                  '</button>' +
-                  '<button type="button" data-action="export-leads-csv" ' + (filtered.length === 0 ? 'disabled' : '') + ' class="btn btn-amber">' +
-                    icon('download', 14) + '<span>Export to CSV (' + filtered.length + ')</span>' +
-                  '</button>' +
                 '</div>' +
               '</div>' +
 
-              (state.showGooglePlacesConfig
-                ? '<div style="padding:12px 14px;border-radius:12px;background:#FFFDF7;border:1px solid #FCD34D;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">' +
-                    '<div style="flex:1;min-width:220px;">' +
-                      '<div style="font-size:11px;font-weight:800;text-transform:uppercase;color:#78350F;">Google Places API (New) Key Override for Custom Searches</div>' +
-                      '<div style="font-size:11px;color:#78350F;margin-top:2px;">Optional: when saved, Custom Text Box queries route through Google Places API (New) for phone &amp; website coverage.</div>' +
-                    '</div>' +
-                    '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-                      '<input id="lead-gplaces-key-input" type="password" value="' + escapeHtml(state.googlePlacesApiKey || '') + '" placeholder="AIza..." class="input font-mono" style="width:220px;font-size:12px;padding:6px 10px;" />' +
-                      '<button type="button" data-action="save-gplaces-key" class="btn btn-amber" style="padding:6px 12px;font-size:12px;">Save Key</button>' +
-                      (state.googlePlacesApiKey ? '<button type="button" data-action="clear-gplaces-key" class="btn btn-white" style="padding:6px 10px;font-size:12px;color:#BE123C;">Clear</button>' : '') +
-                    '</div>' +
-                  '</div>'
-                : '') +
-
-              '<form id="lead-search-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;align-items:end;">' +
+              '<form id="intent-finder-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;align-items:end;">' +
                 '<div style="display:flex;flex-direction:column;gap:4px;">' +
-                  '<div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:700;text-transform:uppercase;color:#334155;">' +
-                    '<span style="display:inline-flex;align-items:center;gap:4px;">' + icon('mapPin', 14, 'color:#D97706;') + ' Target Location / Region</span>' +
-                    (state.leadCity !== 'Thiruvananthapuram, Kerala' ? '<button type="button" data-action="reset-lead-city" style="background:none;border:none;font-size:10px;color:#92400E;text-decoration:underline;font-weight:600;">Reset default</button>' : '') +
-                  '</div>' +
-                  '<input id="lead-city-input" type="text" required value="' + escapeHtml(state.leadCity) + '" placeholder="Enter city, town, or region..." class="input" style="background:#FFFDF7;font-size:12px;" />' +
+                  '<label for="intent-offer-select" style="font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;">Target Offer</label>' +
+                  '<select id="intent-offer-select" class="select" style="background:#FFFDF7;font-size:12px;font-weight:600;">' + offerOpts + '</select>' +
                 '</div>' +
-
                 '<div style="display:flex;flex-direction:column;gap:4px;">' +
-                  '<div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:700;text-transform:uppercase;color:#334155;">' +
-                    '<span style="display:inline-flex;align-items:center;gap:4px;">' + icon('briefcase', 14, 'color:#D97706;') + ' Category / Industry</span>' +
-                    '<button type="button" data-action="toggle-lead-custom" style="font-size:10px;color:#78350F;font-weight:700;background:#FEF3C7;padding:2px 8px;border-radius:6px;border:1px solid #FCD34D;">' + (state.leadIsCustom ? '← Common Dropdown' : '✏️ Custom Text Box') + '</button>' +
-                  '</div>' +
-                  (state.leadIsCustom
-                    ? '<input id="lead-custom-cat-input" type="text" required value="' + escapeHtml(state.leadCustomCategory) + '" placeholder="Type custom category..." class="input" style="background:#FFFDF7;font-size:12px;border-color:#FCD34D;" />'
-                    : '<select id="lead-cat-select" class="select" style="background:#FFFDF7;font-size:12px;">' + catSelectOpts + '</select>') +
+                  '<label for="intent-audience-input" style="font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;">Target Region / Audience</label>' +
+                  '<input id="intent-audience-input" list="intent-audience-datalist" type="text" value="' + escapeHtml(state.intentAudience) + '" placeholder="Global Startups, Kerala / India Small Firms..." class="input" style="background:#FFFDF7;font-size:12px;" />' +
+                  '<datalist id="intent-audience-datalist">' + audListOptions + '</datalist>' +
                 '</div>' +
-
+                '<div style="display:flex;flex-direction:column;gap:4px;">' +
+                  '<label for="intent-keywords-input" style="font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;">Optional Custom Keywords</label>' +
+                  '<input id="intent-keywords-input" type="text" value="' + escapeHtml(state.intentKeywords) + '" placeholder="e.g. SaaS, Next.js, booking, Stripe..." class="input" style="background:#FFFDF7;font-size:12px;" />' +
+                '</div>' +
                 '<div>' +
-                  '<button type="submit" ' + (state.leadsLoading ? 'disabled' : '') + ' class="btn btn-amber" style="width:100%;padding:9px 16px;">' +
-                    (state.leadsLoading ? icon('refreshCw', 14, '', 'animate-spin') + '<span>Searching...</span>' : icon('search', 14) + '<span>Search Leads</span>') +
+                  '<button type="submit" ' + (state.intentLoading ? 'disabled' : '') + ' class="btn btn-amber" style="width:100%;padding:9px 14px;">' +
+                    (state.intentLoading ? icon('refreshCw', 14, '', 'animate-spin') + '<span>Generating...</span>' : icon('sparkles', 14) + '<span>Generate Live Search Links</span>') +
                   '</button>' +
                 '</div>' +
               '</form>' +
 
-              '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;">' +
-                '<span style="font-size:11px;font-weight:700;color:#94A3B8;text-transform:uppercase;">Quick Categories:</span>' + quickChips +
-              '</div>' +
-              '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;">' +
-                '<span style="font-size:11px;font-weight:700;color:#94A3B8;text-transform:uppercase;">Popular Searches:</span>' + presetChips +
+              '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                '<span style="font-size:11px;font-weight:700;color:#94A3B8;text-transform:uppercase;">Audience Presets:</span>' + audQuickChips +
               '</div>' +
             '</div>' +
 
-            '<div class="grid-4-stats">' +
-              '<div class="white-card" style="padding:14px;display:flex;align-items:center;gap:12px;"><div class="stat-icon" style="background:#FEF3C7;color:#92400E;">' + icon('building2', 16) + '</div><div><div class="stat-label" style="color:#64748B;">Leads Found</div><div class="stat-value" style="color:#0F172A;">' + total + '</div></div></div>' +
-              '<div class="white-card" style="padding:14px;display:flex;align-items:center;gap:12px;"><div class="stat-icon" style="background:#FFE4E6;color:#E11D48;">' + icon('flame', 16) + '</div><div><div class="stat-label" style="color:#64748B;">Sales Opportunities</div><div class="stat-value" style="color:#BE123C;">' + opps + '</div></div></div>' +
-              '<div class="white-card" style="padding:14px;display:flex;align-items:center;gap:12px;"><div class="stat-icon" style="background:#FEF3C7;color:#B45309;">' + icon('alertTriangle', 16) + '</div><div><div class="stat-label" style="color:#64748B;">No Website</div><div class="stat-value" style="color:#92400E;">' + noWeb + '</div></div></div>' +
-              '<div class="white-card" style="padding:14px;display:flex;align-items:center;gap:12px;"><div class="stat-icon" style="background:#D1FAE5;color:#047857;">' + icon('shieldCheck', 16) + '</div><div><div class="stat-label" style="color:#64748B;">Healthy Sites</div><div class="stat-value" style="color:#047857;">' + healthy + '</div></div></div>' +
+            linksHtml +
+
+            '<div class="white-card" style="padding:14px 18px;">' +
+              '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
+                '<div style="display:flex;align-items:center;gap:10px;">' +
+                  '<div class="stat-icon" style="width:32px;height:32px;background:#FEF3C7;color:#92400E;">' + icon('building2', 16) + '</div>' +
+                  '<div>' +
+                    '<div style="font-size:13px;font-weight:800;color:#451A03;">Local Business Finder (OSM)</div>' +
+                    '<div style="font-size:11px;color:#78350F;">Optional: search nearby local shops on OpenStreetMap when needed' + (state.leads.length > 0 ? ' • ' + state.leads.length + ' loaded' : '') + '</div>' +
+                  '</div>' +
+                '</div>' +
+                '<button type="button" data-action="toggle-intent-osm" class="btn btn-soft" style="font-size:12px;padding:6px 12px;">' +
+                  icon(state.intentShowOsm ? 'chevronUp' : 'chevronDown', 14) +
+                  '<span>' + (state.intentShowOsm ? 'Hide Local Finder (OSM)' : 'Open Local Finder (OSM)') + '</span>' +
+                '</button>' +
+              '</div>' +
+              (state.intentShowOsm ? '<div style="margin-top:14px;">' + renderOsmFinderSectionHtml() + '</div>' : '') +
+            '</div>' +
+          '</div>';
+        return;
+      }
+
+      if (activeTab === 'analyze') {
+        var pa = state.pitchAnalysis;
+        var paResultHtml = '';
+        if (state.pitchLoading) {
+          paResultHtml =
+            '<div class="white-card" style="padding:36px 20px;text-align:center;">' +
+              '<div style="margin-bottom:8px;">' + icon('refreshCw', 28, 'color:#F59E0B;', 'animate-spin') + '</div>' +
+              '<p style="margin:0;font-weight:800;color:#451A03;font-size:14px;">Scoring fit &amp; drafting Anandovsky Studio pitches...</p>' +
+              '<p style="margin:4px 0 0;font-size:12px;color:#78350F;">Using Groq primary → OpenRouter fallback</p>' +
+            '</div>';
+        } else if (pa) {
+          var scoreColor = pa.fitScore >= 8 ? { bg: '#D1FAE5', fg: '#065F46', bd: '#6EE7B7' }
+            : (pa.fitScore >= 5 ? { bg: '#FEF3C7', fg: '#92400E', bd: '#FCD34D' } : { bg: '#FFE4E6', fg: '#BE123C', bd: '#FDA4AF' });
+          var pitchModelBadge = state.pitchMeta && state.pitchMeta.source === 'fallback'
+            ? ('Offline Draft (' + escapeHtml(state.pitchMeta.modelUsed || 'Heuristic') + ')')
+            : ('Drafted via ' + escapeHtml((state.pitchMeta.source || 'AI').toUpperCase()) + (state.pitchMeta.modelUsed ? ' • ' + escapeHtml(state.pitchMeta.modelUsed) : ''));
+
+          paResultHtml =
+            '<div class="white-card" style="display:flex;flex-direction:column;gap:16px;">' +
+              '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding-bottom:12px;border-bottom:1px solid #FEF3C7;">' +
+                '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
+                  '<span style="font-size:14px;font-weight:900;padding:6px 14px;border-radius:9999px;background:' + scoreColor.bg + ';color:' + scoreColor.fg + ';border:1px solid ' + scoreColor.bd + ';">Fit Score: ' + pa.fitScore + '/10</span>' +
+                  '<div>' +
+                    '<div style="font-size:15px;font-weight:800;color:#451A03;">' + escapeHtml(pa.leadTitle) + '</div>' +
+                    '<div style="font-size:11px;font-weight:600;color:#78350F;">' + escapeHtml(pa.businessNiche) + ' • Source: ' + escapeHtml(pa.suggestedSource) + ' • ' + pitchModelBadge + '</div>' +
+                  '</div>' +
+                '</div>' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                  '<button type="button" data-action="save-analyzed-lead" class="btn ' + (pa.savedToCrmId ? 'btn-soft' : 'btn-amber') + '">' +
+                    icon(pa.savedToCrmId ? 'check' : 'plus', 14) +
+                    '<span>' + (pa.savedToCrmId ? 'Saved to Pipeline (New)' : 'Save Lead to Pipeline') + '</span>' +
+                  '</button>' +
+                '</div>' +
+              '</div>' +
+
+              (state.pitchError
+                ? '<div style="border-radius:10px;background:#FFFBEB;border:1px solid #FCD34D;padding:8px 12px;font-size:11px;color:#92400E;font-weight:600;">ℹ️ ' + escapeHtml(state.pitchError) + '</div>'
+                : '') +
+
+              '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;">' +
+                '<div style="background:#FFFDF7;border:1px solid #FDE68A;border-radius:12px;padding:12px 14px;">' +
+                  '<div style="font-size:11px;font-weight:800;text-transform:uppercase;color:#92400E;margin-bottom:4px;">1. Fit Reason</div>' +
+                  '<div style="font-size:13px;color:#334155;line-height:1.5;">' + escapeHtml(pa.fitReason) + '</div>' +
+                '</div>' +
+                '<div style="background:#FFFDF7;border:1px solid #FDE68A;border-radius:12px;padding:12px 14px;">' +
+                  '<div style="font-size:11px;font-weight:800;text-transform:uppercase;color:#92400E;margin-bottom:4px;">2. What They Actually Need</div>' +
+                  '<div style="font-size:13px;color:#334155;line-height:1.5;">' + escapeHtml(pa.whatTheyNeed) + '</div>' +
+                '</div>' +
+              '</div>' +
+
+              '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;">' +
+                '<div style="background:#FFFBEB;border:1px solid #FCD34D;border-radius:14px;padding:14px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;">' +
+                  '<div>' +
+                    '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">' +
+                      '<span style="font-size:11px;font-weight:800;text-transform:uppercase;color:#92400E;">3A. Short WhatsApp / DM Pitch</span>' +
+                      '<button type="button" data-action="copy-dm-pitch" class="btn btn-amber" style="padding:4px 10px;font-size:11px;">' + icon('copy', 12) + '<span>Copy DM Pitch</span></button>' +
+                    '</div>' +
+                    '<div id="pitch-dm-output" style="font-size:12px;color:#1E293B;line-height:1.55;white-space:pre-wrap;background:#FFFFFF;border:1px solid #FDE68A;border-radius:10px;padding:10px 12px;">' + escapeHtml(pa.whatsappPitch) + '</div>' +
+                  '</div>' +
+                '</div>' +
+
+                '<div style="background:#FFFDF7;border:1px solid #FDE68A;border-radius:14px;padding:14px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;">' +
+                  '<div>' +
+                    '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">' +
+                      '<span style="font-size:11px;font-weight:800;text-transform:uppercase;color:#92400E;">3B. Concise Email Pitch (anandovsky.com)</span>' +
+                      '<button type="button" data-action="copy-email-pitch" class="btn btn-soft" style="padding:4px 10px;font-size:11px;">' + icon('copy', 12) + '<span>Copy Email Pitch</span></button>' +
+                    '</div>' +
+                    '<div id="pitch-email-output" style="font-size:12px;color:#1E293B;line-height:1.55;white-space:pre-wrap;background:#FFFFFF;border:1px solid #FDE68A;border-radius:10px;padding:10px 12px;">' + escapeHtml(pa.emailPitch) + '</div>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+            '</div>';
+        }
+
+        container.innerHTML =
+          '<div class="hub-section animate-fade">' +
+            subTabsBarHtml +
+            '<div class="white-card" style="display:flex;flex-direction:column;gap:14px;">' +
+              '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding-bottom:12px;border-bottom:1px solid #FEF3C7;">' +
+                '<div style="display:flex;align-items:center;gap:10px;">' +
+                  '<div class="stat-icon" style="background:#FEF3C7;color:#92400E;">' + icon('sparkles', 20) + '</div>' +
+                  '<div>' +
+                    '<h2 class="card-title" style="color:#451A03;">Analyze Client Fit &amp; Draft Anandovsky Studio Pitch</h2>' +
+                    '<p class="card-sub" style="color:#78350F;">Paste any Reddit/LinkedIn post, job listing, DM, or business blurb to score fit (1–10) and craft personalized pitches</p>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+
+              '<form id="pitch-analyzer-form" style="display:flex;flex-direction:column;gap:12px;">' +
+                '<div>' +
+                  '<label for="pitch-raw-input" style="display:block;font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;margin-bottom:4px;">Client Post, Job Listing, Message, or Business Description *</label>' +
+                  '<textarea id="pitch-raw-input" rows="5" required class="textarea" style="background:#FFFDF7;min-height:118px;font-size:13px;" placeholder="Paste the founder post, LinkedIn/Reddit thread, Upwork brief, or business info here...">' + escapeHtml(state.pitchInputText) + '</textarea>' +
+                '</div>' +
+                '<div style="display:grid;grid-template-columns:1fr auto;gap:12px;align-items:end;">' +
+                  '<div>' +
+                    '<label for="pitch-source-url-input" style="display:block;font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;margin-bottom:4px;">Optional Post / Source URL</label>' +
+                    '<input id="pitch-source-url-input" type="url" value="' + escapeHtml(state.pitchSourceUrl) + '" placeholder="https://reddit.com/r/startups/..." class="input font-mono" style="background:#FFFDF7;font-size:12px;" />' +
+                  '</div>' +
+                  '<button type="submit" ' + (state.pitchLoading ? 'disabled' : '') + ' class="btn btn-amber" style="padding:9px 18px;">' +
+                    (state.pitchLoading ? icon('refreshCw', 14, '', 'animate-spin') + '<span>Analyzing...</span>' : icon('sparkles', 14) + '<span>Analyze Fit &amp; Write Pitch</span>') +
+                  '</button>' +
+                '</div>' +
+              '</form>' +
             '</div>' +
 
-            (state.leadError
-              ? '<div style="border-radius:14px;background:#FFF1F2;border:1px solid #FDA4AF;padding:12px 16px;font-size:12px;color:#9F1239;font-weight:600;">⚠️ ' + escapeHtml(state.leadError) + '</div>'
-              : (state.leadStatusMessage
-                  ? '<div style="border-radius:14px;background:#ECFDF5;border:1px solid #A7F3D0;padding:10px 14px;font-size:12px;color:#065F46;font-weight:600;">✓ ' + escapeHtml(state.leadStatusMessage) + '</div>'
-                  : '')) +
-
-            '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
-              '<div class="pill-tabs">' + filterTabs + '</div>' +
-              '<div style="font-size:12px;color:#64748B;font-weight:500;">Showing <strong style="color:#1E293B;">' + filtered.length + '</strong> leads in <strong style="color:#92400E;">' + escapeHtml(state.leadLastSearched.city) + '</strong> (' + escapeHtml(state.leadLastSearched.industry) + ')' + (state.leadLastSearched.mirrorUsed ? ' • <span class="font-mono" style="font-size:11px;">' + escapeHtml(state.leadLastSearched.mirrorUsed) + '</span>' : '') + '</div>' +
-            '</div>' +
-
-            '<div class="table-wrap"><div class="table-scroll"><table class="leads-table">' +
-              '<thead><tr><th>Business Name &amp; OSM Pin</th><th>OSM Tag &amp; Address</th><th>Phone</th><th>Website URL</th><th>Website Status</th><th style="text-align:right;">Actions</th></tr></thead>' +
-              '<tbody>' + tableBodyHtml + '</tbody>' +
-            '</table></div></div>' +
+            paResultHtml +
           '</div>';
         return;
       }
@@ -4752,19 +5391,22 @@
                 '<div class="stat-icon" style="background:#FEF3C7;color:#92400E;">' + icon('target', 20) + '</div>' +
                 '<div>' +
                   '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-                    '<h2 class="card-title" style="color:#451A03;">Solo-Founder CRM &amp; Outreach Tracker</h2>' +
+                    '<h2 class="card-title" style="color:#451A03;">CRM &amp; Outreach Pipeline</h2>' +
                     (urgentLeads.length > 0
-                      ? '<span class="crm-followup-badge overdue">' + icon('flame', 11) + '<span>' + urgentLeads.length + ' Follow-Up Due / Overdue</span></span>'
-                      : '<span class="crm-followup-badge" style="background:#D1FAE5;color:#065F46;border:1px solid #A7F3D0;">All Caught Up</span>') +
+                      ? '<span class="crm-followup-badge overdue">' + icon('flame', 11) + '<span>' + urgentLeads.length + ' Due</span></span>'
+                      : '<span class="crm-followup-badge" style="background:#D1FAE5;color:#065F46;border:1px solid #A7F3D0;">Clean Pipeline</span>') +
                   '</div>' +
-                  '<p class="card-sub" style="color:#78350F;">Organize client conversations, never miss warm follow-ups &amp; personalize outreach scripts</p>' +
+                  '<p class="card-sub" style="color:#78350F;">Track MVP prospects from New → Contacted → Replied → Won/Closed with 1-click Copy Pitch</p>' +
                 '</div>' +
               '</div>' +
               '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-                '<button type="button" data-action="open-crm-add" class="btn btn-amber">' + icon('plus', 14) + '<span>Add CRM Lead</span></button>' +
-                '<button type="button" data-action="open-crm-scripts" class="btn btn-soft">' + icon('fileText', 14) + '<span>Outreach Scripts (3)</span></button>' +
-                '<button type="button" data-action="export-crm-json" class="btn btn-white">' + icon('download', 14, 'color:#B45309;') + '<span>Export JSON</span></button>' +
-                '<button type="button" data-action="trigger-crm-import" class="btn btn-white">' + icon('upload', 14, 'color:#B45309;') + '<span>Import JSON</span></button>' +
+                '<button type="button" data-action="open-crm-add" class="btn btn-amber">' + icon('plus', 14) + '<span>Add Lead</span></button>' +
+                (allCrm.length > 0
+                  ? '<button type="button" data-action="clear-demo-leads" class="btn btn-white" style="color:#BE123C;border-color:#FDA4AF;">' + icon('trash2', 14, 'color:#BE123C;') + '<span>Clear Demo/Old Leads' + (demoOrOldCount > 0 ? ' (' + demoOrOldCount + ')' : '') + '</span></button>'
+                  : '') +
+                '<button type="button" data-action="open-crm-scripts" class="btn btn-soft">' + icon('fileText', 14) + '<span>Scripts</span></button>' +
+                '<button type="button" data-action="export-crm-json" class="btn btn-white">' + icon('download', 14, 'color:#B45309;') + '<span>Export</span></button>' +
+                '<button type="button" data-action="trigger-crm-import" class="btn btn-white">' + icon('upload', 14, 'color:#B45309;') + '<span>Import</span></button>' +
                 '<input id="crm-json-import-input" type="file" accept=".json,application/json" style="display:none;" />' +
               '</div>' +
             '</div>' +
@@ -4774,19 +5416,22 @@
                   '<div style="display:flex;align-items:center;gap:10px;">' +
                     '<div class="stat-icon" style="width:32px;height:32px;background:#FFE4E6;color:#BE123C;">' + icon('alertTriangle', 16) + '</div>' +
                     '<div style="font-size:12px;color:#451A03;">' +
-                      '<strong style="color:#BE123C;">' + urgentLeads.length + ' warm lead' + (urgentLeads.length === 1 ? '' : 's') + '</strong> need follow-up today or are overdue: ' +
+                      '<strong style="color:#BE123C;">' + urgentLeads.length + ' lead' + (urgentLeads.length === 1 ? '' : 's') + '</strong> due today or overdue: ' +
                       '<span style="color:#78350F;font-weight:600;">' + urgentLeads.slice(0, 3).map(function (l) { return escapeHtml(l.contactName); }).join(', ') + (urgentLeads.length > 3 ? ' +' + (urgentLeads.length - 3) + ' more' : '') + '</span>' +
                     '</div>' +
                   '</div>' +
-                  '<button type="button" data-action="crm-filter-status" data-status="due" class="btn" style="padding:5px 12px;font-size:11px;background:#BE123C;color:#FFFFFF;">Focus Due Leads (' + urgentLeads.length + ')</button>' +
+                  '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                    (demoOrOldCount > 0 ? '<button type="button" data-action="clear-demo-leads" class="btn btn-white" style="padding:5px 10px;font-size:11px;color:#BE123C;border-color:#FDA4AF;">Clear Demo/Old</button>' : '') +
+                    '<button type="button" data-action="crm-filter-status" data-status="due" class="btn" style="padding:5px 12px;font-size:11px;background:#BE123C;color:#FFFFFF;">View Due (' + urgentLeads.length + ')</button>' +
+                  '</div>' +
                 '</div>'
               : '') +
 
             '<div class="grid-4-stats">' +
-              '<div class="white-card" style="padding:14px;display:flex;align-items:center;gap:12px;"><div class="stat-icon" style="background:#FEF3C7;color:#92400E;">' + icon('building2', 16) + '</div><div><div class="stat-label" style="color:#78350F;">Pipeline Leads</div><div class="stat-value" style="color:#451A03;">' + allCrm.length + '</div></div></div>' +
-              '<div class="white-card" style="padding:14px;display:flex;align-items:center;gap:12px;"><div class="stat-icon" style="background:#FFE4E6;color:#E11D48;">' + icon('flame', 16) + '</div><div><div class="stat-label" style="color:#78350F;">Follow-Up Alerts</div><div class="stat-value" style="color:#BE123C;">' + urgentLeads.length + '</div></div></div>' +
-              '<div class="white-card" style="padding:14px;display:flex;align-items:center;gap:12px;"><div class="stat-icon" style="background:#F3E8FF;color:#6D28D9;">' + icon('fileText', 16) + '</div><div><div class="stat-label" style="color:#78350F;">Proposal Sent</div><div class="stat-value" style="color:#6D28D9;">' + proposalCount + '</div></div></div>' +
-              '<div class="white-card" style="padding:14px;display:flex;align-items:center;gap:12px;"><div class="stat-icon" style="background:#D1FAE5;color:#047857;">' + icon('checkCircle2', 16) + '</div><div><div class="stat-label" style="color:#78350F;">Won / Closed</div><div class="stat-value" style="color:#047857;">' + wonCount + '</div></div></div>' +
+              '<div class="white-card" style="padding:14px;display:flex;align-items:center;gap:12px;"><div class="stat-icon" style="background:#FEF3C7;color:#92400E;">' + icon('building2', 16) + '</div><div><div class="stat-label" style="color:#78350F;">Total Leads</div><div class="stat-value" style="color:#451A03;">' + allCrm.length + '</div></div></div>' +
+              '<div class="white-card" style="padding:14px;display:flex;align-items:center;gap:12px;"><div class="stat-icon" style="background:#EFF6FF;color:#1D4ED8;">' + icon('messageCircle', 16) + '</div><div><div class="stat-label" style="color:#78350F;">Contacted</div><div class="stat-value" style="color:#1D4ED8;">' + allCrm.filter(function (l) { return l.status === 'Contacted'; }).length + '</div></div></div>' +
+              '<div class="white-card" style="padding:14px;display:flex;align-items:center;gap:12px;"><div class="stat-icon" style="background:#F3E8FF;color:#6D28D9;">' + icon('fileText', 16) + '</div><div><div class="stat-label" style="color:#78350F;">Replied</div><div class="stat-value" style="color:#6D28D9;">' + repliedCount + '</div></div></div>' +
+              '<div class="white-card" style="padding:14px;display:flex;align-items:center;gap:12px;"><div class="stat-icon" style="background:#D1FAE5;color:#047857;">' + icon('checkCircle2', 16) + '</div><div><div class="stat-label" style="color:#78350F;">Won/Closed</div><div class="stat-value" style="color:#047857;">' + wonCount + '</div></div></div>' +
             '</div>' +
 
             '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">' +
@@ -4794,10 +5439,10 @@
               '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
                 '<div class="pill-tabs">' +
                   '<button type="button" data-action="crm-view" data-view="board" class="pill-tab ' + (state.crmViewMode === 'board' ? 'active' : '') + '">Pipeline Board</button>' +
-                  '<button type="button" data-action="crm-view" data-view="list" class="pill-tab ' + (state.crmViewMode === 'list' ? 'active' : '') + '">Filterable List</button>' +
+                  '<button type="button" data-action="crm-view" data-view="list" class="pill-tab ' + (state.crmViewMode === 'list' ? 'active' : '') + '">List View</button>' +
                 '</div>' +
                 '<select id="crm-source-filter" class="select" style="width:auto;font-size:12px;padding:6px 10px;">' + sourceOpts + '</select>' +
-                '<input id="crm-search-input" type="text" value="' + escapeHtml(state.crmSearchQuery) + '" placeholder="Search contact, niche, pain point..." class="input" style="width:210px;font-size:12px;padding:6px 10px;" />' +
+                '<input id="crm-search-input" type="text" value="' + escapeHtml(state.crmSearchQuery) + '" placeholder="Search lead, niche, need..." class="input" style="width:200px;font-size:12px;padding:6px 10px;" />' +
               '</div>' +
             '</div>' +
           '</div>' +
@@ -4912,10 +5557,13 @@
       return 'Groq API error (' + res.status + '): ' + message;
     }
 
-    async function callGroqWithFallback(apiKey, promptText) {
+    async function callGroqWithFallback(apiKey, promptText, customSystemPrompt) {
       var cleanKey = (apiKey || '').trim();
       var modelsToTry = [GROQ_PRIMARY_MODEL, GROQ_FALLBACK_MODEL];
       var lastErrorMsg = '';
+      var sysContent = (customSystemPrompt && String(customSystemPrompt).trim())
+        ? String(customSystemPrompt).trim()
+        : 'You are an AI Software Architect. Return strictly a valid JSON array of tool objects with zero extra commentary.';
 
       for (var i = 0; i < modelsToTry.length; i++) {
         var modelId = modelsToTry[i];
@@ -4930,7 +5578,7 @@
             temperature: 0.3,
             max_tokens: 4096,
             messages: [
-              { role: 'system', content: 'You are an AI Software Architect. Return strictly a valid JSON array of tool objects with zero extra commentary.' },
+              { role: 'system', content: sysContent },
               { role: 'user', content: promptText }
             ]
           })
@@ -4954,12 +5602,17 @@
       return parseAiToolsJsonText(text, 'openrouter');
     }
 
-    async function callOpenRouter(apiKey, promptText, modelId) {
+    async function callOpenRouter(apiKey, promptText, modelId, customSystemPrompt) {
       var cleanKey = (apiKey || '').trim();
       var chosenModel = (modelId && String(modelId).trim()) || OPENROUTER_DEFAULT_MODEL;
       var originRef = (window.location && window.location.origin && window.location.origin !== 'null')
         ? window.location.origin
         : 'https://refactored-journey-topaz.vercel.app';
+      var msgs = [];
+      if (customSystemPrompt && String(customSystemPrompt).trim()) {
+        msgs.push({ role: 'system', content: String(customSystemPrompt).trim() });
+      }
+      msgs.push({ role: 'user', content: promptText });
 
       var res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
@@ -4971,7 +5624,7 @@
         },
         body: JSON.stringify({
           model: chosenModel,
-          messages: [{ role: 'user', content: promptText }]
+          messages: msgs
         })
       });
 
@@ -6675,10 +7328,10 @@
         if (saveBtn) saveBtn.innerHTML = icon('check', 14) + '<span>' + (existing ? 'Update Lead' : 'Save Lead') + '</span>';
         if (nameInp) nameInp.value = existing ? (existing.contactName || '') : '';
         if (nicheInp) nicheInp.value = existing ? (existing.businessNiche || '') : '';
-        if (statusSel) statusSel.value = existing ? existing.status : 'New Lead';
-        if (sourceSel) sourceSel.value = existing ? (CRM_SOURCES.indexOf(existing.source) !== -1 ? existing.source : 'Other') : 'Facebook';
+        if (statusSel) statusSel.value = existing ? mapLegacyCrmStatus(existing.status) : 'New';
+        if (sourceSel) sourceSel.value = existing ? (CRM_SOURCES.indexOf(existing.source) !== -1 ? existing.source : 'Other') : 'Reddit';
         if (followInp) followInp.value = existing ? (existing.nextFollowUpDate || '') : offsetDateKey(1);
-        if (chanInp) chanInp.value = existing ? (existing.contactChannel || '') : '';
+        if (chanInp) chanInp.value = existing ? (existing.contactChannel || existing.sourceUrl || '') : '';
         if (painInp) painInp.value = existing ? (existing.painPoint || '') : '';
         if (notesInp) notesInp.value = existing ? (existing.notes || '') : '';
 
@@ -7663,12 +8316,35 @@
       } else if (action === 'edit-crm-lead') {
         openCrmLeadModal(id);
       } else if (action === 'delete-crm-lead') {
-        if (window.confirm('Remove this CRM lead from your pipeline?')) {
-          state.crmLeads = (state.crmLeads || []).filter(function (l) { return l.id !== id; });
-          persistAll();
-          renderNav();
-          renderAppContent();
-          showToast('Lead removed from CRM.');
+        state.crmLeads = (state.crmLeads || []).filter(function (l) { return l.id !== id; });
+        persistAll();
+        renderNav();
+        renderAppContent();
+        showToast('Lead removed from pipeline.');
+      } else if (action === 'clear-demo-leads') {
+        var currentLeads = Array.isArray(state.crmLeads) ? state.crmLeads : [];
+        var remaining = currentLeads.filter(function (l) {
+          var isDemoId = /^crm-10\d+$/.test(String(l.id || ''));
+          var fInfo = getFollowUpInfo(l.nextFollowUpDate, l.status);
+          var isOverdue = fInfo.state === 'overdue';
+          return !isDemoId && !isOverdue;
+        });
+        if (remaining.length === currentLeads.length && currentLeads.length > 0) {
+          remaining = [];
+        }
+        var removedCount = currentLeads.length - remaining.length;
+        state.crmLeads = remaining;
+        state.crmStatusFilter = 'all';
+        persistAll();
+        renderNav();
+        renderAppContent();
+        showToast(removedCount > 0 ? ('Cleared ' + removedCount + ' demo/old lead' + (removedCount === 1 ? '' : 's') + '.') : 'Pipeline is already clean.');
+      } else if (action === 'copy-crm-pitch') {
+        var crmTargetLead = (state.crmLeads || []).find(function (l) { return l.id === id; });
+        if (crmTargetLead) {
+          copyTextToClipboard(getLeadPitchTextForCopy(crmTargetLead)).then(function () {
+            showToast('Pitch copied for ' + crmTargetLead.contactName + '!');
+          });
         }
       } else if (action === 'crm-filter-status') {
         state.crmStatusFilter = target.getAttribute('data-status') || 'all';
@@ -7737,8 +8413,76 @@
           jInp.click();
         }
       } else if (action === 'leads-subtab') {
-        state.leadsSubTab = target.getAttribute('data-subtab') === 'osm' ? 'osm' : 'crm';
+        var nextSub = target.getAttribute('data-subtab');
+        if (nextSub === 'analyze' || nextSub === 'crm' || nextSub === 'intent') {
+          state.leadsSubTab = nextSub;
+        } else if (nextSub === 'osm') {
+          state.leadsSubTab = 'intent';
+          state.intentShowOsm = true;
+        } else {
+          state.leadsSubTab = 'intent';
+        }
         renderAppContent();
+      } else if (action === 'generate-intent-links') {
+        runIntentFinder();
+      } else if (action === 'toggle-intent-osm') {
+        state.intentShowOsm = !state.intentShowOsm;
+        renderAppContent();
+      } else if (action === 'intent-quick-audience') {
+        var audVal = target.getAttribute('data-audience') || 'Global Startups';
+        state.intentAudience = audVal;
+        renderAppContent();
+      } else if (action === 'copy-intent-query') {
+        var qTxt = target.getAttribute('data-query') || '';
+        if (qTxt) {
+          copyTextToClipboard(qTxt).then(function () {
+            showToast('Search query copied to clipboard!');
+          });
+        }
+      } else if (action === 'copy-dm-pitch') {
+        if (state.pitchAnalysis && state.pitchAnalysis.whatsappPitch) {
+          copyTextToClipboard(state.pitchAnalysis.whatsappPitch).then(function () {
+            showToast('WhatsApp / DM pitch copied!');
+          });
+        }
+      } else if (action === 'copy-email-pitch') {
+        if (state.pitchAnalysis && state.pitchAnalysis.emailPitch) {
+          copyTextToClipboard(state.pitchAnalysis.emailPitch).then(function () {
+            showToast('Email pitch copied!');
+          });
+        }
+      } else if (action === 'save-analyzed-lead') {
+        var paObj = state.pitchAnalysis;
+        if (paObj) {
+          if (paObj.savedToCrmId) {
+            state.leadsSubTab = 'crm';
+            renderAppContent();
+            return;
+          }
+          var crmNewId = 'crm-' + Date.now();
+          var savedFromAnalyzer = normalizeCrmLead({
+            id: crmNewId,
+            contactName: paObj.leadTitle || 'Analyzed Prospect',
+            businessNiche: paObj.businessNiche || 'MVP Package Prospect',
+            status: 'New',
+            source: paObj.suggestedSource || 'Website',
+            sourceUrl: state.pitchSourceUrl || paObj.sourceUrl || '',
+            contactChannel: state.pitchSourceUrl || paObj.sourceUrl || '',
+            fitScore: paObj.fitScore,
+            painPoint: paObj.whatTheyNeed || '',
+            whatsappPitch: paObj.whatsappPitch || '',
+            emailPitch: paObj.emailPitch || '',
+            nextFollowUpDate: offsetDateKey(1),
+            notes: 'Fit Score: ' + paObj.fitScore + '/10 — ' + (paObj.fitReason || ''),
+            createdAt: new Date().toISOString()
+          });
+          state.crmLeads = [savedFromAnalyzer].concat(state.crmLeads || []);
+          paObj.savedToCrmId = crmNewId;
+          persistAll();
+          renderNav();
+          renderAppContent();
+          showToast('Saved "' + savedFromAnalyzer.contactName + '" to CRM Pipeline (New)!');
+        }
       } else if (action === 'save-osm-to-crm') {
         if (state.crmSavedOsmIds && state.crmSavedOsmIds[id]) {
           state.leadsSubTab = 'crm';
@@ -7754,8 +8498,9 @@
             id: 'crm-' + Date.now(),
             contactName: osmLead.name,
             businessNiche: osmLead.industry + (osmLead.city ? ' (' + osmLead.city + ')' : ''),
-            status: 'New Lead',
+            status: 'New',
             source: 'OpenStreetMap',
+            sourceUrl: osmLead.website || '',
             contactChannel: [osmLead.hasPhone ? osmLead.phone : '', osmLead.website].filter(Boolean).join(' • ') || osmLead.address,
             painPoint: painText,
             nextFollowUpDate: offsetDateKey(1),
@@ -8214,9 +8959,13 @@
           var savedObj = normalizeCrmLead({
             id: existingRec ? existingRec.id : ('crm-' + Date.now()),
             contactName: cName,
-            businessNiche: cNiche || 'Local Business',
-            status: (cstatEl && cstatEl.value) ? cstatEl.value : 'New Lead',
+            businessNiche: cNiche || 'MVP Prospect',
+            status: (cstatEl && cstatEl.value) ? cstatEl.value : 'New',
             source: (csrcEl && csrcEl.value) ? csrcEl.value : 'Website',
+            sourceUrl: existingRec ? existingRec.sourceUrl : '',
+            fitScore: existingRec ? existingRec.fitScore : null,
+            whatsappPitch: existingRec ? existingRec.whatsappPitch : '',
+            emailPitch: existingRec ? existingRec.emailPitch : '',
             contactChannel: cchanEl ? (cchanEl.value || '').trim() : '',
             painPoint: cpainEl ? (cpainEl.value || '').trim() : '',
             nextFollowUpDate: cfolEl ? (cfolEl.value || '').trim() : '',
@@ -8239,6 +8988,12 @@
         } finally {
           closeModal('modal-crm-lead');
         }
+      } else if (form.id === 'intent-finder-form') {
+        e.preventDefault();
+        runIntentFinder();
+      } else if (form.id === 'pitch-analyzer-form') {
+        e.preventDefault();
+        runAnalyzeAndDraftPitch();
       } else if (form.id === 'lead-search-form') {
         e.preventDefault();
         runLeadSearch();
@@ -8494,6 +9249,14 @@
         renderCrmPipelineOnly();
       } else if (t.id === 'crm-script-edit-subject' || t.id === 'crm-script-edit-body') {
         refreshCrmScriptLivePreview();
+      } else if (t.id === 'intent-audience-input') {
+        state.intentAudience = t.value;
+      } else if (t.id === 'intent-keywords-input') {
+        state.intentKeywords = t.value;
+      } else if (t.id === 'pitch-raw-input') {
+        state.pitchInputText = t.value;
+      } else if (t.id === 'pitch-source-url-input') {
+        state.pitchSourceUrl = t.value;
       } else if (t.id === 'lead-city-input') {
         state.leadCity = t.value;
       } else if (t.id === 'lead-custom-cat-input') {
@@ -8557,6 +9320,8 @@
         refreshCrmScriptLivePreview();
       } else if (t.id === 'crm-json-import-input') {
         if (t.files && t.files[0]) handleCrmJsonImport(t.files[0]);
+      } else if (t.id === 'intent-offer-select') {
+        state.intentOffer = t.value || INTENT_OFFERS[0];
       } else if (t.id === 'lead-cat-select') {
         if (t.value === 'custom') {
           state.leadIsCustom = true;
