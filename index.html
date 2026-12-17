@@ -1552,7 +1552,8 @@
       GROQ_API_KEY: 'aura_groq_api_key',
       OPENROUTER_API_KEY: 'openrouter_api_key',
       OPENROUTER_MODEL: 'openrouter_model',
-      GOOGLE_PLACES_KEY: 'aura_google_places_api_key'
+      GOOGLE_PLACES_KEY: 'aura_google_places_api_key',
+      LEAD_SEARCH_SOURCE: 'aura_lead_search_source'
     };
 
     var CRM_STATUSES = ['New', 'Contacted', 'Replied', 'Won/Closed'];
@@ -2559,6 +2560,12 @@
         leadsSubTab: 'intent', // 'intent' | 'analyze' | 'crm'
         crmSavedOsmIds: {},
         googlePlacesApiKey: safeGetStorage(STORAGE_KEYS.GOOGLE_PLACES_KEY, ''),
+        leadSearchSource: (function () {
+          var gpKey = safeGetStorage(STORAGE_KEYS.GOOGLE_PLACES_KEY, '').trim();
+          var savedSrc = safeGetStorage(STORAGE_KEYS.LEAD_SEARCH_SOURCE, '');
+          if (savedSrc === 'osm') return 'osm';
+          return gpKey ? 'google_places' : 'osm';
+        })(),
         showGooglePlacesConfig: false,
         intentOffer: 'MVP Package / Rapid MVP Trial Sprint',
         intentAudience: 'Global Startups',
@@ -4041,7 +4048,7 @@
         headers: {
           'Content-Type': 'application/json',
           'X-Goog-Api-Key': cleanKey,
-          'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.websiteUri,places.location,places.primaryTypeDisplayName'
+          'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.websiteUri,places.googleMapsUri,places.location,places.primaryTypeDisplayName'
         },
         body: JSON.stringify({
           textQuery: String(keyword || '').trim() + ' in ' + String(locationQuery || '').trim(),
@@ -4079,6 +4086,7 @@
           phone: phone || 'Not listed',
           hasPhone: Boolean(phone),
           website: website,
+          googleMapsUri: pl.googleMapsUri || '',
           lat: lat,
           lon: lon,
           coordsText: (lat != null && lon != null) ? (lat.toFixed(5) + ', ' + lon.toFixed(5)) : '',
@@ -4211,6 +4219,8 @@
 
       var isCustomSearch = Boolean(state.leadIsCustom);
       var placesKey = (state.googlePlacesApiKey || '').trim();
+      var selectedSource = state.leadSearchSource || (placesKey ? 'google_places' : 'osm');
+      var gpFailureReason = '';
 
       state.leadsLoading = true;
       state.leadsSearchedOnce = true;
@@ -4219,21 +4229,27 @@
       renderAppContent();
 
       try {
-        // Optional Google Places API (New) override when custom search + saved Places API key
-        if (isCustomSearch && placesKey) {
-          var gpLeads = await searchGooglePlacesNew(cleanInd, cleanCity, placesKey);
-          state.leads = gpLeads;
-          state.leadLastSearched = {
-            city: cleanCity,
-            industry: cleanInd,
-            bboxText: '',
-            mirrorUsed: 'places.googleapis.com',
-            resolvedName: cleanCity
-          };
-          state.leadStatusMessage = gpLeads.length > 0
-            ? 'Found ' + gpLeads.length + ' results for "' + cleanInd + '" in ' + cleanCity + ' via Google Places API (New)'
-            : '0 Google Places results matched "' + cleanInd + ' in ' + cleanCity + '".';
-          return;
+        // Use Google Places API (New) by default for ALL queries whenever selected (not overridden to OSM) and a key is saved
+        if (selectedSource !== 'osm' && placesKey) {
+          try {
+            var gpLeads = await searchGooglePlacesNew(cleanInd, cleanCity, placesKey);
+            state.leads = gpLeads;
+            state.leadLastSearched = {
+              city: cleanCity,
+              industry: cleanInd,
+              bboxText: '',
+              mirrorUsed: 'places.googleapis.com',
+              resolvedName: cleanCity
+            };
+            state.leadStatusMessage = gpLeads.length > 0
+              ? 'Found ' + gpLeads.length + ' Google Places listings for "' + cleanInd + '" in ' + cleanCity + '.'
+              : 'Found 0 Google Places listings matching "' + cleanInd + ' in ' + cleanCity + '".';
+            return;
+          } catch (gpErr) {
+            gpFailureReason = (gpErr && gpErr.message) ? gpErr.message : 'Google Places request failed';
+          }
+        } else if (selectedSource === 'google_places' && !placesKey) {
+          gpFailureReason = 'No Google Places API key saved';
         }
 
         var box = await resolveLocationBBox(cleanCity);
@@ -4300,14 +4316,23 @@
           resolvedName: box.displayName
         };
 
+        var osmReasonPrefix = '';
+        if (gpFailureReason) {
+          osmReasonPrefix = 'Fallback (' + gpFailureReason + '): ';
+        } else if (selectedSource === 'osm') {
+          osmReasonPrefix = 'OSM Override: ';
+        } else if (!placesKey) {
+          osmReasonPrefix = 'Fallback (No Places key saved): ';
+        }
+
         if (uniqueLeads.length > 0) {
-          state.leadStatusMessage = 'Found ' + uniqueLeads.length + ' real OpenStreetMap listings for "' + cleanInd + '" in ' + cleanCity + ' (' + usedSource + (fallbackNote ? ' • ' + fallbackNote : ' • bbox ' + bboxStr) + ')';
+          state.leadStatusMessage = osmReasonPrefix + 'Found ' + uniqueLeads.length + ' OpenStreetMap listings for "' + cleanInd + '" in ' + cleanCity + ' (' + usedSource + (fallbackNote ? ' • ' + fallbackNote : ' • bbox ' + bboxStr) + ')';
         } else {
-          state.leadStatusMessage = '0 OpenStreetMap elements matched "' + cleanInd + '" in ' + cleanCity + ' (' + usedSource + '). Try a broader keyword or enable Google Places override.';
+          state.leadStatusMessage = osmReasonPrefix + 'Found 0 OpenStreetMap listings for "' + cleanInd + '" in ' + cleanCity + ' (' + usedSource + '). Try a broader keyword or add a Google Places API key.';
         }
       } catch (e) {
         state.leads = [];
-        state.leadError = (e && e.message) ? e.message : 'Failed to query OpenStreetMap API.';
+        state.leadError = (gpFailureReason ? ('Google Places: ' + gpFailureReason + ' • ') : '') + ((e && e.message) ? e.message : 'Failed to query OpenStreetMap API.');
         state.leadStatusMessage = null;
       } finally {
         state.leadsLoading = false;
@@ -4957,7 +4982,8 @@
             '<td>' +
               '<div style="font-weight:700;color:#0F172A;">' + escapeHtml(lead.name) + '</div>' +
               '<div style="display:flex;align-items:center;gap:6px;font-size:11px;color:#64748B;margin-top:2px;flex-wrap:wrap;">' +
-                '<span style="font-size:10px;color:#047857;background:#ECFDF5;padding:1px 6px;border-radius:4px;border:1px solid #A7F3D0;font-weight:600;">' + escapeHtml((lead.osmType || 'node') + '/' + (lead.osmId || '')) + '</span>' +
+                '<span style="font-size:10px;color:#047857;background:#ECFDF5;padding:1px 6px;border-radius:4px;border:1px solid #A7F3D0;font-weight:600;">' + (lead.source === 'Google Places API (New)' ? 'Google Places' : escapeHtml((lead.osmType || 'node') + '/' + (lead.osmId || ''))) + '</span>' +
+                (lead.googleMapsUri ? '<a href="' + escapeHtml(lead.googleMapsUri) + '" target="_blank" rel="noopener noreferrer" style="font-size:10px;color:#B45309;font-weight:700;text-decoration:underline;display:inline-flex;align-items:center;gap:2px;">Maps ' + icon('externalLink', 10) + '</a>' : '') +
                 (lead.coordsText ? '<span class="font-mono" style="font-size:10px;color:#64748B;">' + escapeHtml(lead.coordsText) + '</span>' : '') +
               '</div>' +
             '</td>' +
@@ -5002,12 +5028,20 @@
         }).join('');
       }
 
+      var activeSource = state.leadSearchSource || (state.googlePlacesApiKey ? 'google_places' : 'osm');
+      var sourceBadgeText = (activeSource === 'google_places' && state.googlePlacesApiKey)
+        ? 'Google Places (Default Active)'
+        : (state.googlePlacesApiKey ? 'OpenStreetMap (Manual Override)' : 'OpenStreetMap (Free Fallback • No Places Key)');
+
       return '<div style="display:flex;flex-direction:column;gap:14px;padding-top:14px;border-top:1px solid #FEF3C7;">' +
         '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">' +
-          '<div style="font-size:12px;color:#78350F;">Live OpenStreetMap POI lookup with SSL audit, CSV export &amp; 1-click CRM import</div>' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+            '<span style="font-size:12px;color:#78350F;">Google Places API (New) default for all searches • OpenStreetMap fallback &amp; override</span>' +
+            '<span style="font-size:10px;font-weight:800;padding:2px 9px;border-radius:9999px;' + ((activeSource === 'google_places' && state.googlePlacesApiKey) ? 'background:#D1FAE5;color:#065F46;border:1px solid #6EE7B7;' : 'background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;') + '">' + escapeHtml(sourceBadgeText) + '</span>' +
+          '</div>' +
           '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
             '<button type="button" data-action="toggle-gplaces-config" class="btn ' + (state.googlePlacesApiKey ? 'btn-soft' : 'btn-white') + '" style="font-size:12px;padding:6px 10px;' + (state.googlePlacesApiKey ? 'background:#ECFDF5;color:#065F46;border-color:#6EE7B7;' : '') + '">' +
-              icon('key', 13) + '<span>' + (state.googlePlacesApiKey ? 'Google Places Override On' : 'Places API Key (Optional)') + '</span>' +
+              icon('key', 13) + '<span>' + (state.googlePlacesApiKey ? 'Places API Key Saved' : 'Set Places API Key') + '</span>' +
             '</button>' +
             '<button type="button" data-action="export-leads-csv" ' + (filtered.length === 0 ? 'disabled' : '') + ' class="btn btn-amber" style="font-size:12px;padding:6px 12px;">' +
               icon('download', 13) + '<span>Export CSV (' + filtered.length + ')</span>' +
@@ -5017,8 +5051,8 @@
         (state.showGooglePlacesConfig
           ? '<div style="padding:12px 14px;border-radius:12px;background:#FFFDF7;border:1px solid #FCD34D;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">' +
               '<div style="flex:1;min-width:220px;">' +
-                '<div style="font-size:11px;font-weight:800;text-transform:uppercase;color:#78350F;">Google Places API (New) Key Override</div>' +
-                '<div style="font-size:11px;color:#78350F;margin-top:2px;">Optional: routes Custom Text Box queries through Google Places API (New).</div>' +
+                '<div style="font-size:11px;font-weight:800;text-transform:uppercase;color:#78350F;">Google Places API (New) Default Key</div>' +
+                '<div style="font-size:11px;color:#78350F;margin-top:2px;">Saved locally in localStorage. When saved, all dropdown, chip &amp; custom searches default to Google Places API (New) with automatic OSM fallback.</div>' +
               '</div>' +
               '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
                 '<input id="lead-gplaces-key-input" type="password" value="' + escapeHtml(state.googlePlacesApiKey || '') + '" placeholder="AIza..." class="input font-mono" style="width:210px;font-size:12px;padding:6px 10px;" />' +
@@ -5027,7 +5061,7 @@
               '</div>' +
             '</div>'
           : '') +
-        '<form id="lead-search-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;align-items:end;">' +
+        '<form id="lead-search-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:12px;align-items:end;">' +
           '<div style="display:flex;flex-direction:column;gap:4px;">' +
             '<div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;">' +
               '<span style="display:inline-flex;align-items:center;gap:4px;">' + icon('mapPin', 14, 'color:#D97706;') + ' Target Location / Region</span>' +
@@ -5043,6 +5077,13 @@
             (state.leadIsCustom
               ? '<input id="lead-custom-cat-input" type="text" required value="' + escapeHtml(state.leadCustomCategory) + '" placeholder="Type custom category..." class="input" style="background:#FFFDF7;font-size:12px;border-color:#FCD34D;" />'
               : '<select id="lead-cat-select" class="select" style="background:#FFFDF7;font-size:12px;">' + catSelectOpts + '</select>') +
+          '</div>' +
+          '<div style="display:flex;flex-direction:column;gap:4px;">' +
+            '<label for="lead-source-select" style="font-size:11px;font-weight:700;text-transform:uppercase;color:#78350F;">Search Source</label>' +
+            '<select id="lead-source-select" class="select" style="background:#FFFDF7;font-size:12px;font-weight:600;">' +
+              '<option value="google_places" ' + (activeSource === 'google_places' ? 'selected' : '') + '>Google Places (Default)</option>' +
+              '<option value="osm" ' + (activeSource === 'osm' ? 'selected' : '') + '>OpenStreetMap (Override / Free Fallback)</option>' +
+            '</select>' +
           '</div>' +
           '<div>' +
             '<button type="submit" ' + (state.leadsLoading ? 'disabled' : '') + ' class="btn btn-amber" style="width:100%;padding:9px 16px;">' +
@@ -5257,13 +5298,13 @@
                 '<div style="display:flex;align-items:center;gap:10px;">' +
                   '<div class="stat-icon" style="width:32px;height:32px;background:#FEF3C7;color:#92400E;">' + icon('building2', 16) + '</div>' +
                   '<div>' +
-                    '<div style="font-size:13px;font-weight:800;color:#451A03;">Local Business Finder (OSM)</div>' +
-                    '<div style="font-size:11px;color:#78350F;">Optional: search nearby local shops on OpenStreetMap when needed' + (state.leads.length > 0 ? ' • ' + state.leads.length + ' loaded' : '') + '</div>' +
+                    '<div style="font-size:13px;font-weight:800;color:#451A03;">Local Business Finder (Google Places Default • OSM Override)</div>' +
+                    '<div style="font-size:11px;color:#78350F;">Default: Google Places API (New) when key is saved • Automatic OpenStreetMap fallback' + (state.leads.length > 0 ? ' • ' + state.leads.length + ' loaded' : '') + '</div>' +
                   '</div>' +
                 '</div>' +
                 '<button type="button" data-action="toggle-intent-osm" class="btn btn-soft" style="font-size:12px;padding:6px 12px;">' +
                   icon(state.intentShowOsm ? 'chevronUp' : 'chevronDown', 14) +
-                  '<span>' + (state.intentShowOsm ? 'Hide Local Finder (OSM)' : 'Open Local Finder (OSM)') + '</span>' +
+                  '<span>' + (state.intentShowOsm ? 'Hide Local Finder' : 'Open Local Finder') + '</span>' +
                 '</button>' +
               '</div>' +
               (state.intentShowOsm ? '<div style="margin-top:14px;">' + renderOsmFinderSectionHtml() + '</div>' : '') +
@@ -8499,12 +8540,12 @@
             contactName: osmLead.name,
             businessNiche: osmLead.industry + (osmLead.city ? ' (' + osmLead.city + ')' : ''),
             status: 'New',
-            source: 'OpenStreetMap',
-            sourceUrl: osmLead.website || '',
+            source: osmLead.source === 'Google Places API (New)' ? 'Website' : 'OpenStreetMap',
+            sourceUrl: osmLead.website || osmLead.googleMapsUri || '',
             contactChannel: [osmLead.hasPhone ? osmLead.phone : '', osmLead.website].filter(Boolean).join(' • ') || osmLead.address,
             painPoint: painText,
             nextFollowUpDate: offsetDateKey(1),
-            notes: 'Location: ' + (osmLead.address || osmLead.city || '') + (osmLead.coordsText ? ' (' + osmLead.coordsText + ')' : '') + '\nAudit: ' + ((osmLead.audit && osmLead.audit.status) || 'Pending') + (osmLead.website ? '\nWebsite: ' + osmLead.website : '\nWebsite: None'),
+            notes: 'Location: ' + (osmLead.address || osmLead.city || '') + (osmLead.googleMapsUri ? '\nGoogle Maps: ' + osmLead.googleMapsUri : '') + (osmLead.coordsText ? ' (' + osmLead.coordsText + ')' : '') + '\nAudit: ' + ((osmLead.audit && osmLead.audit.status) || 'Pending') + (osmLead.website ? '\nWebsite: ' + osmLead.website : '\nWebsite: None'),
             createdAt: new Date().toISOString()
           });
           state.crmLeads = [newCrm].concat(state.crmLeads || []);
@@ -8521,17 +8562,26 @@
         var gpEl = document.getElementById('lead-gplaces-key-input');
         var cleanGp = gpEl ? (gpEl.value || '').trim() : '';
         state.googlePlacesApiKey = cleanGp;
-        if (cleanGp) safeSetStorage(STORAGE_KEYS.GOOGLE_PLACES_KEY, cleanGp);
-        else safeRemoveStorage(STORAGE_KEYS.GOOGLE_PLACES_KEY);
+        if (cleanGp) {
+          safeSetStorage(STORAGE_KEYS.GOOGLE_PLACES_KEY, cleanGp);
+          state.leadSearchSource = 'google_places';
+          safeSetStorage(STORAGE_KEYS.LEAD_SEARCH_SOURCE, 'google_places');
+        } else {
+          safeRemoveStorage(STORAGE_KEYS.GOOGLE_PLACES_KEY);
+          state.leadSearchSource = 'osm';
+          safeSetStorage(STORAGE_KEYS.LEAD_SEARCH_SOURCE, 'osm');
+        }
         state.showGooglePlacesConfig = false;
         renderAppContent();
-        showToast(cleanGp ? 'Google Places API override key saved for custom searches!' : 'Google Places key cleared.');
+        showToast(cleanGp ? 'Google Places API key saved! Defaulting all lead searches to Google Places.' : 'Google Places key cleared. Using OpenStreetMap.');
       } else if (action === 'clear-gplaces-key') {
         state.googlePlacesApiKey = '';
+        state.leadSearchSource = 'osm';
         safeRemoveStorage(STORAGE_KEYS.GOOGLE_PLACES_KEY);
+        safeSetStorage(STORAGE_KEYS.LEAD_SEARCH_SOURCE, 'osm');
         state.showGooglePlacesConfig = false;
         renderAppContent();
-        showToast('Google Places override cleared.');
+        showToast('Google Places key cleared. Switched to OpenStreetMap.');
       } else if (action === 'toggle-lead-custom') {
         state.leadIsCustom = !state.leadIsCustom;
         if (state.leadIsCustom && !state.leadCustomCategory) state.leadCustomCategory = state.leadCategory;
@@ -9322,6 +9372,10 @@
         if (t.files && t.files[0]) handleCrmJsonImport(t.files[0]);
       } else if (t.id === 'intent-offer-select') {
         state.intentOffer = t.value || INTENT_OFFERS[0];
+      } else if (t.id === 'lead-source-select') {
+        state.leadSearchSource = (t.value === 'osm') ? 'osm' : 'google_places';
+        safeSetStorage(STORAGE_KEYS.LEAD_SEARCH_SOURCE, state.leadSearchSource);
+        renderAppContent();
       } else if (t.id === 'lead-cat-select') {
         if (t.value === 'custom') {
           state.leadIsCustom = true;
